@@ -1,0 +1,24 @@
+# --- Build artifacts ---------------------------------------------------------
+/target
+**/*.rs.bk
+
+# --- PRIVATE: Open-Core split (NEVER commit these) ----------------------------
+# The entire Pro edition: license verification, Full Rescue, Health Report,
+# DNS profiles and the Pro UI. Ships only inside the private Pro .exe.
+/src/pro.rs
+# The private Ed25519 license key generator (admin tool).
+/tools/
+# Private maintainer notes / buyer records, if any.
+/private/
+
+# --- Release artifacts & secrets ----------------------------------------------
+*.exe
+*.pdb
+*.msi
+license.key
+license.txt
+dns_profiles.txt
+
+# --- OS / editor junk ----------------------------------------------------------
+.DS_Store
+Thumbs.db
