@@ -965,11 +965,23 @@ fn apply_large_ui(ctx: &egui::Context) {
     use egui::{FontFamily, FontId, TextStyle};
     ctx.style_mut(|style| {
         style.text_styles = [
-            (TextStyle::Heading, FontId::new(32.0, FontFamily::Proportional)),
+            (
+                TextStyle::Heading,
+                FontId::new(32.0, FontFamily::Proportional),
+            ),
             (TextStyle::Body, FontId::new(20.0, FontFamily::Proportional)),
-            (TextStyle::Button, FontId::new(20.0, FontFamily::Proportional)),
-            (TextStyle::Small, FontId::new(16.0, FontFamily::Proportional)),
-            (TextStyle::Monospace, FontId::new(18.0, FontFamily::Monospace)),
+            (
+                TextStyle::Button,
+                FontId::new(20.0, FontFamily::Proportional),
+            ),
+            (
+                TextStyle::Small,
+                FontId::new(16.0, FontFamily::Proportional),
+            ),
+            (
+                TextStyle::Monospace,
+                FontId::new(18.0, FontFamily::Monospace),
+            ),
         ]
         .into();
         style.spacing.item_spacing = egui::vec2(12.0, 10.0);
@@ -983,7 +995,11 @@ fn load_window_icon() -> Option<egui::IconData> {
     let img = image::load_from_memory(include_bytes!("../assets/icon.png")).ok()?;
     let rgba = img.to_rgba8();
     let (width, height) = rgba.dimensions();
-    Some(egui::IconData { rgba: rgba.into_raw(), width, height })
+    Some(egui::IconData {
+        rgba: rgba.into_raw(),
+        width,
+        height,
+    })
 }
 
 fn main() -> eframe::Result {
@@ -994,7 +1010,10 @@ fn main() -> eframe::Result {
     if let Some(icon) = load_window_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }
-    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
     eframe::run_native(
         "WinFixy – 1-Click PC Rescue",
         options,

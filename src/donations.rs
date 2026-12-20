@@ -125,10 +125,12 @@ impl PcRescueApp {
                         [w as usize, h as usize],
                         rgba.as_raw(),
                     );
-                    self.donate_qr = Some(
-                        ui.ctx()
-                            .load_texture("donate_qr", color, egui::TextureOptions::NEAREST),
-                    );
+                    self.donate_qr = Some(ui.ctx().load_texture(
+                        "donate_qr",
+                        color,
+                        egui::TextureOptions::NEAREST,
+                    ));
+
                 }
             }
         }
@@ -144,12 +146,10 @@ impl PcRescueApp {
                         ui.small(d.note);
                     });
                     if let Some(tex) = &self.donate_qr {
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                ui.add(egui::Image::new((tex.id(), egui::vec2(190.0, 190.0))));
-                            },
-                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add(egui::Image::new((tex.id(), egui::vec2(190.0, 190.0))));
+                        });
+
                     }
                 });
                 ui.small("Scan the QR code with your wallet app, or use the button.");
@@ -196,7 +196,11 @@ impl PcRescueApp {
     /// copied to the clipboard. Unconfigured placeholders render disabled.
     fn donate_button(&mut self, ui: &mut egui::Ui, d: &DonationOption) {
         if is_placeholder(d.value) {
-            ui.add_enabled(false, egui::Button::new(egui::RichText::new(d.label).weak()));
+            ui.add_enabled(
+                false,
+                egui::Button::new(egui::RichText::new(d.label).weak()),
+            );
+
             ui.small("(developer: set your wallet address in src/donations.rs)");
             return;
         }
