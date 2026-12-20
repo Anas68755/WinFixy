@@ -148,7 +148,6 @@ impl PcRescueApp {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.add(egui::Image::new((tex.id(), egui::vec2(190.0, 190.0))));
                         });
-
                     }
                 });
                 ui.small("Scan the QR code with your wallet app, or use the button.");
