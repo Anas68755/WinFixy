@@ -130,7 +130,6 @@ impl PcRescueApp {
                         color,
                         egui::TextureOptions::NEAREST,
                     ));
-
                 }
             }
         }
