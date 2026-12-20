@@ -4,7 +4,11 @@ A small, free Windows GUI utility (Rust + egui) that fixes common PC problems wi
 one click. Runs elevated (requireAdministrator manifest) and shells out to
 PowerShell / built-in Windows tools — nothing is installed, no background service.
 
-## Free fixes
+**One edition, everything unlocked.** WinFixy used to have a paid Pro Rescue Pack;
+the lock is gone — all rescue tools ship in this single binary, and the project is
+supported by donations instead (see the Donate tab in the app and the section below).
+
+## Fixes (Fixes tab)
 
 | Button | What it does |
 | --- | --- |
@@ -15,42 +19,47 @@ PowerShell / built-in Windows tools — nothing is installed, no background serv
 | Unstick Frozen Taskbar / Slow PC | Restarts `explorer.exe` |
 | Restore Defender Quarantine | Lists quarantined items first, then restores **all** of them only after you confirm |
 
-## Editions: Free (this repo) vs Pro Rescue Pack
+## Rescue tools (Rescue Tools tab)
 
-WinFixy uses an **Open-Core** split: this repository contains the **Free
-Edition** only. The **Pro Rescue Pack** ($10 one-time) is a separate, private
-build of the same codebase, compiled with the `pro` Cargo feature.
+| Tool | What it does |
+| --- | --- |
+| Run Full 1-Click Rescue Sequence | Creates a System Restore point first, then runs network repair, junk cleanup, Windows Security check and shell refresh — with one summary report |
+| Create System Restore Point | `Checkpoint-Computer` with restore frequency temporarily relaxed |
+| Export PC Health Report (.txt) | OS, CPU, RAM, disks, uptime, Defender and network info to a timestamped .txt on your Desktop |
+| Custom DNS Profiles | Save DNS server pairs (e.g. Cloudflare, Quad9) and apply or reset them per network adapter; persisted to `%APPDATA%\winfixy\dns_profiles.txt` |
 
-| Feature | Free | Pro |
-| --- | --- | --- |
-| All 6 free fixes | ✔ | ✔ |
-| 1-Click Full Rescue — System Restore point first, then network + junk + security + shell | — | ✔ |
-| PC Health Report (.txt export to Desktop) | — | ✔ |
-| Custom DNS Profiles — save / apply / reset per adapter | — | ✔ |
-| Offline Ed25519-signed license key (activate once, remembered on the PC) | — | ✔ |
+## Donate (Donate tab)
 
-The Free Edition binary contains **no Pro code at all**: every Pro feature
-lives in the private `src/pro.rs` module, which is gitignored and excluded from
-this repository, and is compiled only when the `pro` feature is enabled
-(`pro = ["dep:ed25519-dalek"]` keeps even the crypto dependency out of the free
-binary). The Free edition's *Get Pro Rescue Pack* tab is a plain info screen.
+WinFixy is free — donations keep it that way. The Donate tab has one button per
+currency:
+
+* **Donate in CTC** — opens the CTC pay link (`https://nc-wallet.com/pay/donatee`)
+  in your browser, with a scannable QR code shown right beside the button.
+* Crypto address buttons (BTC, ETH, USDT TRC-20, LTC, DOGE, XMR, SOL, XRP, TRX,
+  BNB BEP-20, BCH, DASH) — copy the wallet address to your clipboard in one click;
+  the address is displayed too so you can verify it before sending.
+
+### Adding your wallet addresses (developers)
+
+Everything lives in one table: [`src/donations.rs`](src/donations.rs).
+
+* `Kind::Url` entries open `value` in the browser (payment links).
+* `Kind::Address` entries copy `value` to the clipboard.
+* Replace each `PASTE-YOUR-...-HERE` placeholder with your real address — buttons
+  with placeholders render disabled with a reminder.
+* Optional QR: drop a PNG into `assets/` and add
+  `qr: Some(include_bytes!("../assets/your_qr.png"))` to the entry (see the CTC
+  entry for a working example; `assets/qr_ctc.png` is checked in).
 
 ## Build
 
 ```
-cargo build --release
+cargo build --release        # or: powershell -File build.ps1
 ```
 
-Maintainers holding the private bundle (`src/pro.rs` + `tools/key_admin`):
-
-```powershell
-powershell -File build.ps1 -Pro
-# = cargo build --release --features pro, with guards: refuses to build while
-# src/pro.rs is missing or PUBLIC_KEY_HEX still holds its placeholder.
-```
-
-(Windows 10/11; the manifest step requires a Windows host for the resource
-compilation. Cross-checking from other OSes works with `cargo check`.)
+Result: `target\release\winfixy.exe` (Windows 10/11; the manifest step in
+`build.rs` requires a Windows host for the resource compilation. Cross-checking
+from other OSes works with `cargo check`.)
 
 ### Release hardening
 
@@ -58,22 +67,12 @@ compilation. Cross-checking from other OSes works with `cargo check`.)
 `panic = "abort"` and `opt-level = "z"`. No EXE packers (UPX etc.) are used —
 packed binaries are a common trigger for Windows Defender false positives.
 
-## How the Pro licensing works (maintainer overview)
-
-- `tools/key_admin` (private, gitignored) generates an Ed25519 keypair and
-  signs per-buyer payloads `RESCUE-PRO-<BUYER_ID>`.
-- Only the 32-byte **public** key is embedded in `src/pro.rs`
-  (`PUBLIC_KEY_HEX`). The private key never appears in any source file.
-- The Pro build verifies the signature **inline inside every Pro action**
-  (Full Rescue, Health Report export, DNS apply/reset/refresh) — not just via
-  a single boolean flag — and persists the activated key to
-  `%APPDATA%\pc_rescue\license.key`, so buyers enter their key once.
-- `src/pro.rs` and `tools/` are in `.gitignore`; never force-add them.
-
 ## Notes
 
 - All fixes report success/failure honestly (exit codes and service status, not
   wishful thinking). Windows Tamper Protection (0x80070005) is detected and called out.
 - In debug builds a worker-task crash is caught and the UI re-enables its
   buttons; release builds use `panic = "abort"` (release hardening).
+- No telemetry, no license checks, no key system — the app works fully offline
+  (donation links and pages obviously need a browser).
 - License: MIT (see `LICENSE`).

@@ -1,15 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! WinFixy — 1-Click PC Rescue (Free Edition)
+//! WinFixy — 1-Click PC Rescue
 //!
-//! Open-Core layout: this file contains ONLY the free fixes and shared
-//! plumbing. Every Pro feature (1-Click Full Rescue with Restore Point, the
-//! .txt PC Health Report, Custom DNS Profiles and the Ed25519 license
-//! verification) lives in the PRIVATE `src/pro.rs` module, which is
-//! gitignored and only compiled when the `pro` Cargo feature is enabled:
-//!
-//!   cargo build --release                 -> Free Edition (no Pro code at all)
-//!   cargo build --release --features pro  -> Pro Edition (requires src/pro.rs)
+//! Single edition, donation-supported: every fix and every rescue tool is
+//! compiled into one binary. There is no license check, no key system and no
+//! feature gating anywhere in this codebase — if you find WinFixy useful,
+//! the Donate tab offers ways to support the developer.
 
 use eframe::egui;
 use std::fs;
@@ -19,10 +15,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// The entire Pro edition. The module only exists (and is only required on
-/// disk) when the `pro` feature is enabled; the Free build never loads it.
-#[cfg(feature = "pro")]
-mod pro;
+mod donations;
+mod rescue;
 
 // --------------------------------------------------------------------------
 // Process / PowerShell plumbing
@@ -131,8 +125,8 @@ fn tail_lines(text: &str, max: usize) -> String {
 }
 
 /// Loose IP validation: enough for PS quoting safety and obvious typos.
-/// (Used only by the Pro DNS profile editor in `pro.rs`.)
-#[cfg(all(feature = "pro", windows))]
+/// (Used by the DNS profile editor in `rescue.rs`.)
+#[cfg(windows)]
 fn is_valid_dns(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 45
@@ -173,33 +167,26 @@ enum TaskMessage {
     Status(String),
     Report(String),
     QuarantineListed(String),
-    /// Pro: health report saved (path enables "Show in Explorer").
-    #[cfg(all(feature = "pro", windows))]
+    /// Health report saved (path enables "Show in Explorer").
     SavedFile(String),
-    /// Pro: refreshed adapter list for the DNS profile UI.
-    #[cfg(all(feature = "pro", windows))]
+    /// Refreshed adapter list for the DNS profile UI.
     AdapterList(Vec<AdapterInfo>),
-    /// Pro: the stored license failed an inline re-verification during a
-    /// Pro action (removed, corrupted, or rotated key) — revoke Pro state.
-    #[cfg(all(feature = "pro", windows))]
-    LicenseRevoked(String),
     Done(String),
 }
 
 #[derive(PartialEq)]
 enum Tab {
-    FreeFixes,
-    /// Free build: "Get Pro Rescue Pack" info/upgrade tab (no Pro logic).
-    /// Pro build: the actual Pro Rescue tools.
-    ProRescue,
+    Fixes,
+    RescueTools,
+    Donate,
 }
 
 #[derive(Clone)]
 struct AdapterInfo {
     if_index: u32,
-    /// Read by the Pro adapter list / DNS UI. Silenced in builds that never
-    /// read it (free edition, non-Windows checks) to keep `cargo check` clean.
-    #[cfg_attr(not(all(feature = "pro", windows)), allow(dead_code))]
+    /// Read by the adapter list / DNS UI. Silenced in builds that never
+    /// read it (non-Windows checks) to keep `cargo check` clean.
+    #[cfg_attr(not(windows), allow(dead_code))]
     status: String,
     name: String,
 }
@@ -211,11 +198,10 @@ struct PcRescueApp {
     detail_report: String,
     rx: Option<Receiver<TaskMessage>>,
     quarantine_listed: Option<String>,
-    /// Pro-only UI state (license, adapters, DNS profiles). Exists only in
-    /// Pro builds; the Free binary carries no Pro state, no license logic,
-    /// and no Pro actions whatsoever.
-    #[cfg(feature = "pro")]
-    pro: pro::ProState,
+    /// Rescue-tool UI state (adapters, DNS profiles, last report path).
+    rescue: rescue::RescueState,
+    /// Donation tab state (lazily-built QR textures).
+    donate_qr: Option<egui::TextureHandle>,
 }
 
 // --------------------------------------------------------------------------
@@ -721,14 +707,14 @@ fn adapter_status(if_index: u32) -> Option<String> {
 impl Default for PcRescueApp {
     fn default() -> Self {
         Self {
-            active_tab: Tab::FreeFixes,
+            active_tab: Tab::Fixes,
             is_busy: false,
             status_text: "Ready. Click any button to fix common Windows issues.".to_owned(),
             detail_report: String::new(),
             rx: None,
             quarantine_listed: None,
-            #[cfg(feature = "pro")]
-            pro: pro::ProState::load(),
+            rescue: rescue::RescueState::load(),
+            donate_qr: None,
         }
     }
 }
@@ -779,26 +765,18 @@ impl eframe::App for PcRescueApp {
                     TaskMessage::QuarantineListed(list) => {
                         self.quarantine_listed = if list.is_empty() { None } else { Some(list) };
                     }
-                    #[cfg(all(feature = "pro", windows))]
-                    TaskMessage::SavedFile(p) => self.pro.last_report_path = Some(p),
-                    #[cfg(all(feature = "pro", windows))]
+                    TaskMessage::SavedFile(p) => self.rescue.last_report_path = Some(p),
                     TaskMessage::AdapterList(list) => {
                         if self
-                            .pro
+                            .rescue
                             .selected_adapter
                             .map(|i| i >= list.len())
                             .unwrap_or(true)
                         {
-                            self.pro.selected_adapter = list.iter().position(|a| a.status == "Up");
+                            self.rescue.selected_adapter =
+                                list.iter().position(|a| a.status == "Up");
                         }
-                        self.pro.adapters = list;
-                    }
-                    #[cfg(all(feature = "pro", windows))]
-                    TaskMessage::LicenseRevoked(msg) => {
-                        self.pro.licensed_buyer = None;
-                        self.status_text = msg;
-                        self.is_busy = false;
-                        finished = true;
+                        self.rescue.adapters = list;
                     }
                     TaskMessage::Done(s) => {
                         self.status_text = s;
@@ -819,22 +797,23 @@ impl eframe::App for PcRescueApp {
             ui.horizontal(|ui| {
                 ui.heading("1-Click PC Rescue");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let pro_label = if cfg!(feature = "pro") {
-                        "Pro Rescue"
-                    } else {
-                        "Get Pro Rescue Pack"
-                    };
                     if ui
-                        .selectable_label(self.active_tab == Tab::ProRescue, pro_label)
+                        .selectable_label(self.active_tab == Tab::Donate, "Donate")
                         .clicked()
                     {
-                        self.active_tab = Tab::ProRescue;
+                        self.active_tab = Tab::Donate;
                     }
                     if ui
-                        .selectable_label(self.active_tab == Tab::FreeFixes, "Free Fixes")
+                        .selectable_label(self.active_tab == Tab::RescueTools, "Rescue Tools")
                         .clicked()
                     {
-                        self.active_tab = Tab::FreeFixes;
+                        self.active_tab = Tab::RescueTools;
+                    }
+                    if ui
+                        .selectable_label(self.active_tab == Tab::Fixes, "Fixes")
+                        .clicked()
+                    {
+                        self.active_tab = Tab::Fixes;
                     }
                 });
             });
@@ -845,24 +824,19 @@ impl eframe::App for PcRescueApp {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| match self.active_tab {
-                    Tab::FreeFixes => self.show_free_fixes(ui),
-                    Tab::ProRescue => {
-                        // Exactly one of these arms is compiled per build:
-                        //  * Windows + `pro` feature -> the private Pro UI (src/pro.rs)
-                        //  * Windows, free build    -> clean "Get Pro Rescue Pack" tab
-                        //  * Other platforms        -> informational note
-                        #[cfg(all(feature = "pro", windows))]
-                        self.show_pro_tab(ui);
-                        #[cfg(all(not(feature = "pro"), windows))]
-                        self.show_upgrade_tab(ui);
+                    Tab::Fixes => self.show_free_fixes(ui),
+                    Tab::RescueTools => {
+                        #[cfg(windows)]
+                        self.show_rescue_tab(ui);
                         #[cfg(not(windows))]
                         {
                             ui.label(
                                 "WinFixy is a Windows utility. Build it on/for Windows to use \
-                                 the Pro Rescue Pack.",
+                                 the rescue tools.",
                             );
                         }
                     }
+                    Tab::Donate => self.show_donate_tab(ui),
                 });
 
             ui.add_space(10.0);
@@ -877,7 +851,7 @@ impl eframe::App for PcRescueApp {
 
             ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                 ui.small(
-                    "Free & Open Source (MIT) • Support dev with BTC / USDT (see GitHub README)",
+                    "Free & open source (MIT) • If WinFixy helped you, consider a donation — see the Donate tab",
                 );
             });
         });
@@ -887,11 +861,12 @@ impl eframe::App for PcRescueApp {
 impl PcRescueApp {
     fn show_free_fixes(&mut self, ui: &mut egui::Ui) {
         ui.add_enabled_ui(!self.is_busy, |ui| {
+            let col_w = ((ui.available_width() - 20.0) / 2.0).max(300.0);
             egui::Grid::new("fixes_grid")
                 .num_columns(2)
-                .spacing([12.0, 12.0])
+                .spacing([16.0, 16.0])
                 .show(ui, |ui| {
-                    let btn_size = egui::vec2(260.0, 72.0);
+                    let btn_size = egui::vec2(col_w, 120.0);
 
                     if ui
                         .add_sized(
@@ -946,8 +921,8 @@ impl PcRescueApp {
                     ui.end_row();
                 });
 
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("Unstick Frozen Taskbar / Slow PC").clicked() {
                     self.start_task(task_unstick);
                 }
@@ -966,9 +941,9 @@ impl PcRescueApp {
             ui.add_space(8.0);
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.small("Defender quarantine contents:");
+                ui.label("Defender quarantine contents:");
                 egui::ScrollArea::vertical()
-                    .max_height(120.0)
+                    .max_height(180.0)
                     .show(ui, |ui| {
                         ui.monospace(list);
                     });
@@ -979,72 +954,93 @@ impl PcRescueApp {
             ui.add_space(8.0);
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.small(&self.detail_report);
+                ui.label(&self.detail_report);
             });
         }
     }
 }
 
-/// Free build only: clean info/upgrade tab.
-///
-/// Deliberately contains NO activation UI and NO Pro logic — the Free binary
-/// has none to run. Buyers receive a separate Pro build plus a signed
-/// `RESCUE-PRO-…` license key.
-#[cfg(all(not(feature = "pro"), windows))]
-impl PcRescueApp {
-    fn show_upgrade_tab(&mut self, ui: &mut egui::Ui) {
-        ui.heading("WinFixy Pro Rescue Pack");
-        ui.add_space(6.0);
-        ui.label("The Pro Rescue Pack is a one-time $10 upgrade (BTC / Lightning / USDT — see the GitHub README).");
-        ui.add_space(8.0);
+/// Larger fonts, roomier spacing and bigger click targets for the whole UI.
+fn apply_large_ui(ctx: &egui::Context) {
+    use egui::{FontFamily, FontId, TextStyle};
+    ctx.style_mut(|style| {
+        style.text_styles = [
+            (TextStyle::Heading, FontId::new(32.0, FontFamily::Proportional)),
+            (TextStyle::Body, FontId::new(20.0, FontFamily::Proportional)),
+            (TextStyle::Button, FontId::new(20.0, FontFamily::Proportional)),
+            (TextStyle::Small, FontId::new(16.0, FontFamily::Proportional)),
+            (TextStyle::Monospace, FontId::new(18.0, FontFamily::Monospace)),
+        ]
+        .into();
+        style.spacing.item_spacing = egui::vec2(12.0, 10.0);
+        style.spacing.button_padding = egui::vec2(16.0, 9.0);
+        style.spacing.interact_size.y = 38.0;
+        style.spacing.combo_width = 300.0;
+    });
+}
 
-        for (title, desc) in [
-            (
-                "1-Click Full Rescue",
-                "Creates a System Restore point first, then runs network repair, junk cleanup, Windows Security check and shell refresh — with one summary report.",
-            ),
-            (
-                "PC Health Report (.txt)",
-                "Exports OS, CPU, RAM, disk, uptime, Defender and network info to a timestamped .txt file on your Desktop.",
-            ),
-            (
-                "Custom DNS Profiles",
-                "Save DNS server pairs (e.g. Cloudflare, Quad9) and apply or reset them per network adapter.",
-            ),
-        ] {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.strong(title);
-                ui.small(desc);
-            });
-            ui.add_space(4.0);
-        }
-
-        ui.add_space(4.0);
-        ui.label("After purchase you receive a license key (RESCUE-PRO-…) together with the Pro build of WinFixy. You paste the key once — it is verified and remembered on this PC.");
-
-        ui.add_space(8.0);
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.small(
-                "This is the Free Edition binary — it contains no Pro code, no license logic \
-                 and no activation form. Everything Pro ships in the separate Pro build.",
-            );
-        });
-    }
+fn load_window_icon() -> Option<egui::IconData> {
+    let img = image::load_from_memory(include_bytes!("../assets/icon.png")).ok()?;
+    let rgba = img.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Some(egui::IconData { rgba: rgba.into_raw(), width, height })
 }
 
 fn main() -> eframe::Result {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([680.0, 560.0])
-            .with_min_inner_size([560.0, 460.0])
-            .with_title("WinFixy – 1-Click PC Rescue"),
-        ..Default::default()
-    };
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([680.0, 560.0])
+        .with_min_inner_size([560.0, 460.0])
+        .with_title("WinFixy – 1-Click PC Rescue");
+    if let Some(icon) = load_window_icon() {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native(
         "WinFixy – 1-Click PC Rescue",
         options,
         Box::new(|_cc| Ok(Box::new(PcRescueApp::default()))),
     )
+}
+
+// --------------------------------------------------------------------------
+// Tests — pure helpers only (no Windows required, no GUI opened)
+// --------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_bytes_scales() {
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(2048), "2.0 KB");
+        assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MB");
+        assert_eq!(format_bytes(3 * 1024 * 1024 * 1024), "3.0 GB");
+    }
+
+    #[test]
+    fn truncate_shortens_with_ellipsis() {
+        assert_eq!(truncate("hello", 10), "hello");
+        let t = truncate("abcdefghij", 5);
+        assert!(t.starts_with("abcde"));
+        assert!(t.chars().count() == 6); // 5 chars + ellipsis
+    }
+
+    #[test]
+    fn tail_lines_strips_progress_noise() {
+        let input = "progress 45%\r\n\r\nline one\r\nline two";
+        assert_eq!(tail_lines(input, 2), "line one | line two");
+    }
+
+    #[test]
+    fn adapter_lines_parse_with_pipes_in_names() {
+        let out = "ADAPTER|12|Up|Wi-Fi|extra\nADAPTER|bad|Up|X\nADAPTER|7|Down|Ethernet";
+        let parsed = parse_adapter_output(out);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].if_index, 12);
+        assert_eq!(parsed[0].name, "Wi-Fi|extra");
+        assert_eq!(parsed[0].status, "Up");
+        assert_eq!(parsed[1].if_index, 7);
+        assert_eq!(parsed[1].status, "Down");
+    }
 }
