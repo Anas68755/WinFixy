@@ -1,20 +1,17 @@
-# WinFixy - Release (Free Edition)
+# WinFixy - Release
 #
 # Trigger:
-#   * Tag push:  git tag v0.3.0 && git push origin v0.3.0
-#   * Manual:    Actions -> "Release (Free Edition)" -> Run workflow
+#   * Tag push:  git tag v0.4.0 && git push origin v0.4.0
+#   * Manual:    Actions -> "Release" -> Run workflow
 #                (manual runs produce a downloadable artifact only)
 #
-# On tag pushes: builds the Free Edition, attaches winfixy.exe plus a SHA256
-# checksum file to a GitHub Release with auto-generated notes.
+# On tag pushes: builds WinFixy, attaches winfixy.exe plus a SHA256 checksum
+# file to a GitHub Release with auto-generated notes.
 #
-# Notes:
-#   * Defender-friendly by design: plain MSVC build, no packer, no
-#     obfuscation. All hardening comes from Cargo.toml [profile.release].
-#   * While this repo is PRIVATE, releases are only visible to you; flip the
-#     repo to public and future releases are public too.
+# Defender-friendly by design: plain MSVC build, no packer, no obfuscation.
+# All hardening comes from Cargo.toml [profile.release].
 
-name: Release (Free Edition)
+name: Release
 
 on:
   push:
@@ -29,18 +26,11 @@ env:
 
 jobs:
   build:
-    name: Build winfixy.exe (free)
+    name: Build winfixy.exe
     runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Guard - Pro source must never enter this repo
-        shell: pwsh
-        run: |
-          if (Test-Path "src/pro.rs") {
-            throw "src/pro.rs is committed! It must stay private (gitignored)."
-          }
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -48,18 +38,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Build free edition
+      - name: Build release
         run: cargo build --release
-
-      - name: Verify free binary carries no Pro logic
-        shell: pwsh
-        run: |
-          $bytes = [System.IO.File]::ReadAllBytes("target/release/winfixy.exe")
-          $text  = [System.Text.Encoding]::ASCII.GetString($bytes)
-          foreach ($m in @("license.key", "REPLACE_WITH_PUBLIC_KEY")) {
-            if ($text.Contains($m)) { throw "Pro leak in free binary: '$m' found." }
-          }
-          Write-Host "OK: free binary is clean."
 
       - name: Stage release files
         shell: pwsh
@@ -73,7 +53,7 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: winfixy-free-${{ github.ref_name }}
+          name: winfixy-${{ github.ref_name }}
           path: dist/
           if-no-files-found: error
 
@@ -86,7 +66,7 @@ jobs:
       - name: Download built files
         uses: actions/download-artifact@v4
         with:
-          name: winfixy-free-${{ github.ref_name }}
+          name: winfixy-${{ github.ref_name }}
           path: dist
 
       - name: Create / update GitHub Release
