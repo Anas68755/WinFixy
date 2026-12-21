@@ -1063,3 +1063,4 @@ mod tests {
         assert_eq!(parsed[1].status, "Down");
     }
 }
+\n
