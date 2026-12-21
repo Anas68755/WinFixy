@@ -57,7 +57,7 @@ Everything lives in one table: [`src/donations.rs`](src/donations.rs).
 cargo build --release        # or: powershell -File build.ps1
 ```
 
-Result: `target\\release\\winfixy.exe` (Windows 10/11; the manifest step in
+Result: `target\release\winfixy.exe` (Windows 10/11; the manifest step in
 `build.rs` requires a Windows host for the resource compilation. Cross-checking
 from other OSes works with `cargo check`.)
 
