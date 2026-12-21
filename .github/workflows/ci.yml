@@ -47,3 +47,10 @@ jobs:
             throw "winfixy.exe was not produced by the release build."
           }
           Write-Host "OK: winfixy.exe built."
+
+      - name: Upload Windows executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: winfixy-${{ github.sha }}
+          path: target/release/winfixy.exe
+          if-no-files-found: error
