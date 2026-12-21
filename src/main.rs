@@ -747,6 +747,158 @@ fn task_quarantine_restore(tx: Sender<TaskMessage>) {
 }
 
 // --------------------------------------------------------------------------
+// More fixes (v0.6) + the data-driven fix table
+// --------------------------------------------------------------------------
+
+macro_rules! ps_task {
+    ($name:ident, $status:expr, $script:expr, $note:expr, $ok:expr, $fail:expr) => {
+        fn $name(tx: Sender<TaskMessage>) {
+            let s = ps_fix_core(&tx, $status, $script, $note, $ok, $fail);
+            let _ = tx.send(TaskMessage::Done(s));
+        }
+    };
+}
+
+const PS_AUDIO: &str = r#"Restart-Service -Name AudioEndpointBuilder -Force -ErrorAction Stop
+Start-Service -Name Audiosrv -ErrorAction SilentlyContinue
+Write-Output ('AUDIO|' + (Get-Service -Name Audiosrv).Status)"#;
+
+const PS_BLUETOOTH: &str = r#"Restart-Service -Name bthserv -Force -ErrorAction Stop
+Write-Output ('BT|' + (Get-Service -Name bthserv).Status)"#;
+
+const PS_CLOCK: &str = r#"Set-Service -Name w32time -StartupType Automatic -ErrorAction SilentlyContinue
+Start-Service -Name w32time -ErrorAction SilentlyContinue
+$o = w32tm /resync /force 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0) { throw ('w32tm: ' + $o.Trim()) }
+Write-Output 'TIME|OK'"#;
+
+const PS_STORE: &str = r#"Start-Process -FilePath wsreset.exe -Wait -WindowStyle Hidden -ErrorAction Stop
+Write-Output 'STORE|OK'"#;
+
+const PS_RECYCLE: &str = r#"Clear-RecycleBin -Force -ErrorAction SilentlyContinue
+Write-Output 'BIN|OK'"#;
+
+ps_task!(
+    task_audio,
+    "Restarting Windows audio services...",
+    PS_AUDIO,
+    "Audio services restarted. Replug headphones or reselect the output device if needed.",
+    "Done! Audio services restarted.",
+    "Could not restart audio services — see report."
+);
+ps_task!(
+    task_bluetooth,
+    "Restarting the Bluetooth service...",
+    PS_BLUETOOTH,
+    "Bluetooth Support Service restarted. Toggle Bluetooth off/on in Settings if it still fails.",
+    "Done! Bluetooth service restarted.",
+    "Could not restart Bluetooth (no Bluetooth adapter?) — see report."
+);
+ps_task!(
+    task_clock,
+    "Syncing the system clock...",
+    PS_CLOCK,
+    "Clock synchronized with the Windows time server.",
+    "Done! Clock synced.",
+    "Clock sync failed — check your internet connection."
+);
+ps_task!(
+    task_store,
+    "Resetting the Microsoft Store cache...",
+    PS_STORE,
+    "Microsoft Store cache reset (the Store may open by itself).",
+    "Done! Microsoft Store cache reset.",
+    "Store reset failed — see report."
+);
+ps_task!(
+    task_recycle,
+    "Emptying the Recycle Bin...",
+    PS_RECYCLE,
+    "Recycle Bin emptied.",
+    "Done! Recycle Bin emptied.",
+    "Could not empty the Recycle Bin — see report."
+);
+
+fn disk_scan_core(tx: &Sender<TaskMessage>) -> String {
+    let _ = tx.send(TaskMessage::Status(
+        "Scanning drive C: for errors (read-only, can take a few minutes)...".into(),
+    ));
+    let r = run_cmd("chkdsk", &["C:", "/scan"]);
+    let tail = tail_lines(&r.output, 4);
+    if r.ok {
+        let _ = tx.send(TaskMessage::Report(format!("✔ No disk errors found. {}", tail)));
+        "Done! Drive C: scan finished — no errors found.".to_owned()
+    } else {
+        let _ = tx.send(TaskMessage::Report(format!(
+            "⚠ chkdsk reported a problem: {}\nRun `chkdsk C: /f` from an admin prompt (needs a restart) to repair.",
+            tail
+        )));
+        "Drive scan found issues — see report.".to_owned()
+    }
+}
+
+fn task_disk_scan(tx: Sender<TaskMessage>) {
+    let s = disk_scan_core(&tx);
+    let _ = tx.send(TaskMessage::Done(s));
+}
+
+type TaskFn = fn(Sender<TaskMessage>);
+
+struct FixDef {
+    title: &'static str,
+    desc: &'static str,
+    run: TaskFn,
+}
+
+const ESSENTIAL_FIXES: &[FixDef] = &[
+    FixDef { title: "Fix Wi-Fi & Internet", desc: "Restarts adapter, flushes DNS & renews IP", run: task_wifi },
+    FixDef { title: "Free Up Disk Space", desc: "Clears safe temp & cache files", run: task_junk },
+    FixDef { title: "Fix Windows Security (0x87E10BC6)", desc: "Re-registers UI, checks services & quarantine", run: task_security },
+    FixDef { title: "Fix System Errors", desc: "Runs DISM & SFC system file repair", run: task_system_errors },
+];
+
+const EXTRA_FIXES: &[FixDef] = &[
+    FixDef { title: "Reset Network Stack", desc: "Winsock + TCP/IP reset (restart needed)", run: task_net_reset },
+    FixDef { title: "Fix Windows Update", desc: "Resets update cache & services", run: task_wu_reset },
+    FixDef { title: "Fix Stuck Printer", desc: "Clears print queue, restarts spooler", run: task_spooler },
+    FixDef { title: "Fix Icons & Thumbnails", desc: "Rebuilds the icon cache", run: task_icon_cache },
+    FixDef { title: "Fix No Sound", desc: "Restarts Windows audio services", run: task_audio },
+    FixDef { title: "Fix Bluetooth", desc: "Restarts the Bluetooth service", run: task_bluetooth },
+    FixDef { title: "Fix Wrong Date & Time", desc: "Re-syncs the clock with Windows time", run: task_clock },
+    FixDef { title: "Reset Microsoft Store", desc: "Clears the Store cache (wsreset)", run: task_store },
+    FixDef { title: "Scan Disk for Errors", desc: "Read-only chkdsk of drive C:", run: task_disk_scan },
+    FixDef { title: "Empty Recycle Bin", desc: "Permanently deletes recycled files", run: task_recycle },
+];
+
+/// Scale-friendly button grid: the column count and button size derive from
+/// the available width and the current font height, so it works at any DPI
+/// scale, zoom level or window size (1 column when narrow, up to 3 when wide).
+fn fix_grid(ui: &mut egui::Ui, id: &str, fixes: &[FixDef], tall: bool) -> Option<TaskFn> {
+    let gap = 14.0;
+    let line = ui.text_style_height(&egui::TextStyle::Body);
+    let avail = ui.available_width();
+    let cols = (((avail + gap) / (line * 14.0 + gap)).floor() as usize).clamp(1, 3);
+    let w = (avail - gap * (cols as f32 - 1.0)) / cols as f32;
+    let h = line * if tall { 5.6 } else { 4.6 };
+    let mut picked = None;
+    egui::Grid::new(id)
+        .num_columns(cols)
+        .spacing([gap, gap])
+        .show(ui, |ui| {
+            for (i, f) in fixes.iter().enumerate() {
+                let label = format!("{}\n\n{}", f.title, f.desc);
+                if ui.add_sized([w, h], egui::Button::new(label)).clicked() {
+                    picked = Some(f.run);
+                }
+                if (i + 1) % cols == 0 {
+                    ui.end_row();
+                }
+            }
+        });
+    picked
+}
+
+// --------------------------------------------------------------------------
 // Windows helpers
 // --------------------------------------------------------------------------
 
@@ -902,28 +1054,17 @@ impl eframe::App for PcRescueApp {
         }
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading(egui::RichText::new("1-Click PC Rescue").color(NEON_CYAN));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .selectable_label(self.active_tab == Tab::Donate, "Donate")
-                        .clicked()
-                    {
-                        self.active_tab = Tab::Donate;
+            ui.heading(egui::RichText::new("1-Click PC Rescue").color(NEON_CYAN));
+            ui.horizontal_wrapped(|ui| {
+                for (tab, name) in [
+                    (Tab::Fixes, "Fixes"),
+                    (Tab::RescueTools, "Rescue Tools"),
+                    (Tab::Donate, "Donate"),
+                ] {
+                    if ui.selectable_label(self.active_tab == tab, name).clicked() {
+                        self.active_tab = tab;
                     }
-                    if ui
-                        .selectable_label(self.active_tab == Tab::RescueTools, "Rescue Tools")
-                        .clicked()
-                    {
-                        self.active_tab = Tab::RescueTools;
-                    }
-                    if ui
-                        .selectable_label(self.active_tab == Tab::Fixes, "Fixes")
-                        .clicked()
-                    {
-                        self.active_tab = Tab::Fixes;
-                    }
-                });
+                }
             });
 
             neon_bar(ui);
@@ -958,6 +1099,20 @@ impl eframe::App for PcRescueApp {
             });
 
             ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                ui.horizontal(|ui| {
+                    let z = ctx.zoom_factor();
+                    if ui.small_button("A−").clicked() {
+                        ctx.set_zoom_factor((z - 0.1).max(0.6));
+                    }
+                    ui.small(format!("UI {:.0}%", z * 100.0));
+                    if ui.small_button("A+").clicked() {
+                        ctx.set_zoom_factor((z + 0.1).min(2.5));
+                    }
+                    if ui.small_button("Reset").clicked() {
+                        ctx.set_zoom_factor(1.0);
+                    }
+                    ui.small("(Ctrl + / Ctrl − also work)");
+                });
                 ui.small(
                     "Free & open source (MIT) • If WinFixy helped you, consider a donation — see the Donate tab",
                 );
@@ -969,114 +1124,15 @@ impl eframe::App for PcRescueApp {
 impl PcRescueApp {
     fn show_free_fixes(&mut self, ui: &mut egui::Ui) {
         ui.add_enabled_ui(!self.is_busy, |ui| {
-            let col_w = ((ui.available_width() - 20.0) / 2.0).max(300.0);
-            egui::Grid::new("fixes_grid")
-                .num_columns(2)
-                .spacing([16.0, 16.0])
-                .show(ui, |ui| {
-                    let btn_size = egui::vec2(col_w, 120.0);
-
-                    if ui
-                        .add_sized(
-                            btn_size,
-                            egui::Button::new(
-                                "Fix Wi-Fi & Internet\n\nRestarts adapter, flushes DNS & renews IP",
-                            ),
-                        )
-                        .clicked()
-                    {
-                        self.start_task(task_wifi);
-                    }
-
-                    if ui
-                        .add_sized(
-                            btn_size,
-                            egui::Button::new(
-                                "Free Up Disk Space\n\nClears safe temp & cache files",
-                            ),
-                        )
-                        .clicked()
-                    {
-                        self.start_task(task_junk);
-                    }
-
-                    ui.end_row();
-
-                    if ui
-                        .add_sized(
-                            btn_size,
-                            egui::Button::new(
-                                "Fix Windows Security (0x87E10BC6)\n\nRe-registers UI, checks services & quarantine",
-                            ),
-                        )
-                        .clicked()
-                    {
-                        self.start_task(task_security);
-                    }
-
-                    if ui
-                        .add_sized(
-                            btn_size,
-                            egui::Button::new(
-                                "Fix System Errors\n\nRuns DISM & SFC system file repair",
-                            ),
-                        )
-                        .clicked()
-                    {
-                        self.start_task(task_system_errors);
-                    }
-
-                    ui.end_row();
-                });
-
+            if let Some(job) = fix_grid(ui, "fixes_grid", ESSENTIAL_FIXES, true) {
+                self.start_task(job);
+            }
             ui.add_space(14.0);
             ui.label(egui::RichText::new("MORE FIXES").small().color(NEON_VIOLET));
             ui.add_space(2.0);
-            let col_w2 = ((ui.available_width() - 20.0) / 2.0).max(300.0);
-            egui::Grid::new("fixes_grid_extra")
-                .num_columns(2)
-                .spacing([16.0, 16.0])
-                .show(ui, |ui| {
-                    let sz = egui::vec2(col_w2, 84.0);
-                    if ui
-                        .add_sized(
-                            sz,
-                            egui::Button::new("Reset Network Stack\n\nWinsock + TCP/IP reset (restart needed)"),
-                        )
-                        .clicked()
-                    {
-                        self.start_task(task_net_reset);
-                    }
-                    if ui
-                        .add_sized(
-                            sz,
-                            egui::Button::new("Fix Windows Update\n\nResets update cache & services"),
-                        )
-                        .clicked()
-                    {
-                        self.start_task(task_wu_reset);
-                    }
-                    ui.end_row();
-                    if ui
-                        .add_sized(
-                            sz,
-                            egui::Button::new("Fix Stuck Printer\n\nClears print queue, restarts spooler"),
-                        )
-                        .clicked()
-                    {
-                        self.start_task(task_spooler);
-                    }
-                    if ui
-                        .add_sized(
-                            sz,
-                            egui::Button::new("Fix Broken Icons & Thumbnails\n\nRebuilds icon cache"),
-                        )
-                        .clicked()
-                    {
-                        self.start_task(task_icon_cache);
-                    }
-                    ui.end_row();
-                });
+            if let Some(job) = fix_grid(ui, "fixes_grid_extra", EXTRA_FIXES, false) {
+                self.start_task(job);
+            }
 
             ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
@@ -1224,7 +1280,7 @@ fn load_window_icon() -> Option<egui::IconData> {
 fn main() -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([680.0, 560.0])
-        .with_min_inner_size([560.0, 460.0])
+        .with_min_inner_size([380.0, 420.0])
         .with_title("WinFixy – 1-Click PC Rescue");
     if let Some(icon) = load_window_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
