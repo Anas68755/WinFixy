@@ -1223,6 +1223,8 @@ fn apply_theme(ctx: &egui::Context) {
         style.spacing.button_padding = egui::vec2(16.0, 9.0);
         style.spacing.interact_size.y = 38.0;
         style.spacing.combo_width = 300.0;
+        // Wrap text (buttons, labels) instead of growing wider than the window.
+        style.wrap_mode = Some(egui::TextWrapMode::Wrap);
 
         let v = &mut style.visuals;
         *v = egui::Visuals::dark();
