@@ -73,6 +73,10 @@ packed binaries are a common trigger for Windows Defender false positives.
 
 ## Notes
 
+- Windows defender might flag the program as suspicious because it's using powershell
+  commands for running the fixes.
+- The source is built completely by claude.ai and z.ai while i just added
+  the donation links and tested te program.
 - All fixes report success/failure honestly (exit codes and service status, not
   wishful thinking). Windows Tamper Protection (0x80070005) is detected and called out.
 - In debug builds a worker-task crash is caught and the UI re-enables its
