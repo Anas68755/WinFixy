@@ -4,9 +4,8 @@ A small, free Windows GUI utility (Rust + egui) that fixes common PC problems wi
 one click. Runs elevated (requireAdministrator manifest) and shells out to
 PowerShell / built-in Windows tools — nothing is installed, no background service.
 
-**One edition, everything unlocked.** WinFixy used to have a paid Pro Rescue Pack;
-the lock is gone — all rescue tools ship in this single binary, and the project is
-supported by donations instead (see the Donate tab in the app and the section below).
+**One edition, almost everything fixed.**;
+all rescue tools ship in this single binary, the project is supported by donations (see the Donate tab in the app and the section below)
 
 ## Fixes (Fixes tab)
 
