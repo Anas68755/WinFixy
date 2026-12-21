@@ -600,6 +600,114 @@ fn quarantine_restore_core(tx: &Sender<TaskMessage>) -> String {
 }
 
 // --------------------------------------------------------------------------
+// Extra fixes (v0.5)
+// --------------------------------------------------------------------------
+
+const PS_WU_RESET: &str = r#"Stop-Service -Name wuauserv,bits,cryptsvc -Force -ErrorAction SilentlyContinue
+$ts = Get-Date -Format 'yyyyMMddHHmmss'
+if (Test-Path 'C:\Windows\SoftwareDistribution') { Rename-Item 'C:\Windows\SoftwareDistribution' ("SoftwareDistribution.old." + $ts) -ErrorAction Stop }
+if (Test-Path 'C:\Windows\System32\catroot2') { Rename-Item 'C:\Windows\System32\catroot2' ("catroot2.old." + $ts) -ErrorAction SilentlyContinue }
+Start-Service -Name cryptsvc,bits,wuauserv -ErrorAction Stop
+Write-Output 'WU|OK'"#;
+
+const PS_SPOOLER: &str = r#"Stop-Service -Name Spooler -Force -ErrorAction Stop
+Remove-Item -Path 'C:\Windows\System32\spool\PRINTERS\*' -Force -ErrorAction SilentlyContinue
+Start-Service -Name Spooler -ErrorAction Stop
+Write-Output ('SPOOL|' + (Get-Service -Name Spooler).Status)"#;
+
+const PS_ICON_CACHE: &str = r#"Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 600
+Remove-Item "$env:LOCALAPPDATA\IconCache.db" -Force -ErrorAction SilentlyContinue
+Remove-Item "$env:LOCALAPPDATA\Microsoft\Windows\Explorer\iconcache*" -Force -ErrorAction SilentlyContinue
+Remove-Item "$env:LOCALAPPDATA\Microsoft\Windows\Explorer\thumbcache*" -Force -ErrorAction SilentlyContinue
+Start-Process explorer.exe
+Write-Output 'ICON|OK'"#;
+
+/// Shared shape for single-script fixes: run it, report one line, return the summary.
+fn ps_fix_core(
+    tx: &Sender<TaskMessage>,
+    status: &str,
+    script: &str,
+    ok_note: &str,
+    ok_summary: &str,
+    fail_summary: &str,
+) -> String {
+    let _ = tx.send(TaskMessage::Status(status.into()));
+    let res = run_ps(script);
+    if res.ok {
+        let _ = tx.send(TaskMessage::Report(format!("✔ {}", ok_note)));
+        ok_summary.to_owned()
+    } else {
+        let _ = tx.send(TaskMessage::Report(format!("⚠ {}", first_err(&res))));
+        fail_summary.to_owned()
+    }
+}
+
+fn net_reset_core(tx: &Sender<TaskMessage>) -> String {
+    let steps: [(&str, &str, &[&str]); 4] = [
+        ("Resetting Winsock catalog...", "netsh", &["winsock", "reset"]),
+        ("Resetting TCP/IP stack...", "netsh", &["int", "ip", "reset"]),
+        ("Releasing stale DNS entries...", "ipconfig", &["/flushdns"]),
+        ("Clearing ARP cache...", "netsh", &["interface", "ip", "delete", "arpcache"]),
+    ];
+    let mut notes: Vec<String> = Vec::new();
+    for (status, prog, args) in steps {
+        let _ = tx.send(TaskMessage::Status(status.into()));
+        let r = run_cmd(prog, args);
+        let name = format!("{} {}", prog, args.join(" "));
+        if r.ok {
+            notes.push(format!("✔ {}", name));
+        } else {
+            notes.push(format!("⚠ {} failed: {}", name, truncate(&r.output, 100)));
+        }
+    }
+    notes.push("ℹ Restart your PC to finish the network reset.".into());
+    let _ = tx.send(TaskMessage::Report(notes.join("\n")));
+    "Done! Network stack reset — restart your PC to finish.".to_owned()
+}
+
+fn task_net_reset(tx: Sender<TaskMessage>) {
+    let s = net_reset_core(&tx);
+    let _ = tx.send(TaskMessage::Done(s));
+}
+
+fn task_wu_reset(tx: Sender<TaskMessage>) {
+    let s = ps_fix_core(
+        &tx,
+        "Resetting Windows Update components...",
+        PS_WU_RESET,
+        "Windows Update cache reset (old folders kept as *.old.<timestamp>). Check for updates again.",
+        "Done! Windows Update reset — try checking for updates now.",
+        "Windows Update reset failed — see report.",
+    );
+    let _ = tx.send(TaskMessage::Done(s));
+}
+
+fn task_spooler(tx: Sender<TaskMessage>) {
+    let s = ps_fix_core(
+        &tx,
+        "Clearing the print queue & restarting the spooler...",
+        PS_SPOOLER,
+        "Print queue cleared and Print Spooler restarted.",
+        "Done! Stuck print jobs cleared.",
+        "Could not restart the Print Spooler — see report.",
+    );
+    let _ = tx.send(TaskMessage::Done(s));
+}
+
+fn task_icon_cache(tx: Sender<TaskMessage>) {
+    let s = ps_fix_core(
+        &tx,
+        "Rebuilding icon & thumbnail cache...",
+        PS_ICON_CACHE,
+        "Icon and thumbnail caches deleted; Explorer restarted (they rebuild automatically).",
+        "Done! Icons and thumbnails will rebuild in a moment.",
+        "Icon cache rebuild failed — see report.",
+    );
+    let _ = tx.send(TaskMessage::Done(s));
+}
+
+// --------------------------------------------------------------------------
 // Task wrappers — exactly one Done per button press
 // --------------------------------------------------------------------------
 
@@ -795,7 +903,7 @@ impl eframe::App for PcRescueApp {
 
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("1-Click PC Rescue");
+                ui.heading(egui::RichText::new("1-Click PC Rescue").color(NEON_CYAN));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .selectable_label(self.active_tab == Tab::Donate, "Donate")
@@ -818,8 +926,8 @@ impl eframe::App for PcRescueApp {
                 });
             });
 
-            ui.separator();
-            ui.add_space(6.0);
+            neon_bar(ui);
+            ui.add_space(8.0);
 
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
@@ -921,6 +1029,55 @@ impl PcRescueApp {
                     ui.end_row();
                 });
 
+            ui.add_space(14.0);
+            ui.label(egui::RichText::new("MORE FIXES").small().color(NEON_VIOLET));
+            ui.add_space(2.0);
+            let col_w2 = ((ui.available_width() - 20.0) / 2.0).max(300.0);
+            egui::Grid::new("fixes_grid_extra")
+                .num_columns(2)
+                .spacing([16.0, 16.0])
+                .show(ui, |ui| {
+                    let sz = egui::vec2(col_w2, 84.0);
+                    if ui
+                        .add_sized(
+                            sz,
+                            egui::Button::new("Reset Network Stack\n\nWinsock + TCP/IP reset (restart needed)"),
+                        )
+                        .clicked()
+                    {
+                        self.start_task(task_net_reset);
+                    }
+                    if ui
+                        .add_sized(
+                            sz,
+                            egui::Button::new("Fix Windows Update\n\nResets update cache & services"),
+                        )
+                        .clicked()
+                    {
+                        self.start_task(task_wu_reset);
+                    }
+                    ui.end_row();
+                    if ui
+                        .add_sized(
+                            sz,
+                            egui::Button::new("Fix Stuck Printer\n\nClears print queue, restarts spooler"),
+                        )
+                        .clicked()
+                    {
+                        self.start_task(task_spooler);
+                    }
+                    if ui
+                        .add_sized(
+                            sz,
+                            egui::Button::new("Fix Broken Icons & Thumbnails\n\nRebuilds icon cache"),
+                        )
+                        .clicked()
+                    {
+                        self.start_task(task_icon_cache);
+                    }
+                    ui.end_row();
+                });
+
             ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Unstick Frozen Taskbar / Slow PC").clicked() {
@@ -960,34 +1117,96 @@ impl PcRescueApp {
     }
 }
 
-/// Larger fonts, roomier spacing and bigger click targets for the whole UI.
-fn apply_large_ui(ctx: &egui::Context) {
-    use egui::{FontFamily, FontId, TextStyle};
+// --------------------------------------------------------------------------
+// Theme — "Neon Void": deep-space violet with cyan / magenta glow accents
+// --------------------------------------------------------------------------
+
+const NEON_CYAN: egui::Color32 = egui::Color32::from_rgb(0, 229, 255);
+const NEON_MAGENTA: egui::Color32 = egui::Color32::from_rgb(255, 46, 196);
+const NEON_VIOLET: egui::Color32 = egui::Color32::from_rgb(150, 120, 255);
+const VOID_BG: egui::Color32 = egui::Color32::from_rgb(10, 7, 30);
+const VOID_PANEL: egui::Color32 = egui::Color32::from_rgb(20, 14, 52);
+const VOID_BTN: egui::Color32 = egui::Color32::from_rgb(30, 21, 76);
+
+/// Thin cyan→magenta gradient rule under the header.
+fn neon_bar(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), 4.0),
+        egui::Sense::hover(),
+    );
+    let n = 64;
+    for i in 0..n {
+        let t0 = i as f32 / n as f32;
+        let t1 = (i + 1) as f32 / n as f32;
+        let x0 = rect.left() + rect.width() * t0;
+        let x1 = rect.left() + rect.width() * t1 + 0.5;
+        ui.painter().rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(x0, rect.top()),
+                egui::pos2(x1, rect.bottom()),
+            ),
+            0.0,
+            NEON_CYAN.lerp_to_gamma(NEON_MAGENTA, t0),
+        );
+    }
+}
+
+/// Larger fonts, roomier spacing, bigger click targets and the neon palette.
+fn apply_theme(ctx: &egui::Context) {
+    use egui::{FontFamily, FontId, Rounding, Stroke, TextStyle};
     ctx.style_mut(|style| {
         style.text_styles = [
-            (
-                TextStyle::Heading,
-                FontId::new(32.0, FontFamily::Proportional),
-            ),
+            (TextStyle::Heading, FontId::new(32.0, FontFamily::Proportional)),
             (TextStyle::Body, FontId::new(20.0, FontFamily::Proportional)),
-            (
-                TextStyle::Button,
-                FontId::new(20.0, FontFamily::Proportional),
-            ),
-            (
-                TextStyle::Small,
-                FontId::new(16.0, FontFamily::Proportional),
-            ),
-            (
-                TextStyle::Monospace,
-                FontId::new(18.0, FontFamily::Monospace),
-            ),
+            (TextStyle::Button, FontId::new(20.0, FontFamily::Proportional)),
+            (TextStyle::Small, FontId::new(16.0, FontFamily::Proportional)),
+            (TextStyle::Monospace, FontId::new(18.0, FontFamily::Monospace)),
         ]
         .into();
         style.spacing.item_spacing = egui::vec2(12.0, 10.0);
         style.spacing.button_padding = egui::vec2(16.0, 9.0);
         style.spacing.interact_size.y = 38.0;
         style.spacing.combo_width = 300.0;
+
+        let v = &mut style.visuals;
+        *v = egui::Visuals::dark();
+        v.override_text_color = Some(egui::Color32::from_rgb(232, 230, 255));
+        v.panel_fill = VOID_BG;
+        v.window_fill = VOID_PANEL;
+        v.extreme_bg_color = egui::Color32::from_rgb(6, 4, 20);
+        v.faint_bg_color = VOID_PANEL;
+        v.hyperlink_color = NEON_CYAN;
+        v.window_stroke = Stroke::new(1.5_f32, NEON_VIOLET);
+        v.window_rounding = Rounding::same(14.0_f32);
+        v.selection.bg_fill = egui::Color32::from_rgb(110, 40, 180);
+        v.selection.stroke = Stroke::new(1.5_f32, NEON_CYAN);
+
+        v.widgets.noninteractive.bg_fill = VOID_PANEL;
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, egui::Color32::from_rgb(70, 45, 130));
+        v.widgets.noninteractive.rounding = Rounding::same(12.0_f32);
+
+        v.widgets.inactive.bg_fill = VOID_BTN;
+        v.widgets.inactive.weak_bg_fill = VOID_BTN;
+        v.widgets.inactive.bg_stroke = Stroke::new(1.5_f32, egui::Color32::from_rgb(80, 60, 170));
+        v.widgets.inactive.fg_stroke = Stroke::new(1.5_f32, egui::Color32::from_rgb(232, 230, 255));
+        v.widgets.inactive.rounding = Rounding::same(12.0_f32);
+
+        v.widgets.hovered.bg_fill = egui::Color32::from_rgb(48, 24, 108);
+        v.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(48, 24, 108);
+        v.widgets.hovered.bg_stroke = Stroke::new(2.0_f32, NEON_MAGENTA);
+        v.widgets.hovered.fg_stroke = Stroke::new(2.0_f32, egui::Color32::WHITE);
+        v.widgets.hovered.rounding = Rounding::same(12.0_f32);
+        v.widgets.hovered.expansion = 2.0;
+
+        v.widgets.active.bg_fill = NEON_CYAN;
+        v.widgets.active.weak_bg_fill = NEON_CYAN;
+        v.widgets.active.bg_stroke = Stroke::new(2.0_f32, egui::Color32::WHITE);
+        v.widgets.active.fg_stroke = Stroke::new(2.0_f32, VOID_BG);
+        v.widgets.active.rounding = Rounding::same(12.0_f32);
+
+        v.widgets.open.bg_fill = VOID_BTN;
+        v.widgets.open.bg_stroke = Stroke::new(1.5_f32, NEON_CYAN);
+        v.widgets.open.rounding = Rounding::same(12.0_f32);
     });
 }
 
@@ -1017,7 +1236,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "WinFixy – 1-Click PC Rescue",
         options,
-        Box::new(|_cc| Ok(Box::new(PcRescueApp::default()))),
+        Box::new(|cc| {
+            apply_theme(&cc.egui_ctx);
+            Ok(Box::new(PcRescueApp::default()))
+        }),
     )
 }
 
