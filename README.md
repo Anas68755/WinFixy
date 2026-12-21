@@ -26,7 +26,7 @@ supported by donations instead (see the Donate tab in the app and the section be
 | Run Full 1-Click Rescue Sequence | Creates a System Restore point first, then runs network repair, junk cleanup, Windows Security check and shell refresh — with one summary report |
 | Create System Restore Point | `Checkpoint-Computer` with restore frequency temporarily relaxed |
 | Export PC Health Report (.txt) | OS, CPU, RAM, disks, uptime, Defender and network info to a timestamped .txt on your Desktop |
-| Custom DNS Profiles | Save DNS server pairs (e.g. Cloudflare, Quad9) and apply or reset them per network adapter; persisted to `%APPDATA%\winfixy\dns_profiles.txt` |
+| Custom DNS Profiles | Save DNS server pairs (e.g. Cloudflare, Quad9) and apply or reset them per network adapter; persisted to `%APPDATA%\\winfixy\\dns_profiles.txt` |
 
 ## Donate (Donate tab)
 
@@ -57,9 +57,14 @@ Everything lives in one table: [`src/donations.rs`](src/donations.rs).
 cargo build --release        # or: powershell -File build.ps1
 ```
 
-Result: `target\release\winfixy.exe` (Windows 10/11; the manifest step in
+Result: `target\\release\\winfixy.exe` (Windows 10/11; the manifest step in
 `build.rs` requires a Windows host for the resource compilation. Cross-checking
 from other OSes works with `cargo check`.)
+
+GitHub Actions also publishes the executable as a downloadable artifact on each
+successful CI run. Open the run's **Summary** page and download the
+`winfixy-<commit-sha>` artifact. For a versioned release, push a `v*` tag or run
+the **Release** workflow manually; those builds include a SHA256 checksum.
 
 ### Release hardening
 
