@@ -1,6 +1,6 @@
 [package]
 name = "winfixy"
-version = "0.4.0"
+version = "1.0.0"
 edition = "2021"
 description = "WinFixy (1-Click PC Rescue): one-click fixes for common Windows issues - free, all rescue tools unlocked, donation-supported"
 license = "MIT"

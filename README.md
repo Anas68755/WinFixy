@@ -4,19 +4,58 @@ A small, free Windows GUI utility (Rust + egui) that fixes common PC problems wi
 one click. Runs elevated (requireAdministrator manifest) and shells out to
 PowerShell / built-in Windows tools — nothing is installed, no background service.
 
-**One edition, almost everything fixed.**;
-all rescue tools ship in this single binary, the project is supported by donations (see the Donate tab in the app and the section below)
+**One edition, everything unlocked.** WinFixy used to have a paid Pro Rescue Pack;
+the lock is gone — all rescue tools ship in this single binary, and the project is
+supported by donations instead (see the Donate tab in the app and the section below).
 
 ## Fixes (Fixes tab)
 
-| Button | What it does |
+Every fix is a button. **Preview before running** is on by default: clicking a
+fix first shows the exact commands it will run and any side effects, and you
+confirm. Type in the search box to filter (try `wifi`, `sound`, `slow`, `printer`).
+
+| Fix | What it does |
 | --- | --- |
 | Fix Wi-Fi & Internet | Restarts the active network adapter, flushes DNS, renews the IP (scoped to that adapter), then pings 1.1.1.1 to verify |
 | Free Up Disk Space | Cleans `%TEMP%` and `C:\Windows\Temp`, reports how much was freed |
-| Fix Windows Security (0x87E10BC6) | Re-registers the Security Health UI, starts + verifies the 4 core security services, checks Defender quarantine |
-| Fix System Errors | Runs DISM `/RestoreHealth` and SFC `/scannow`, reports the result |
+| Fix Windows Security (0x87E10BC6) | Re-registers the Security Health UI, starts + verifies the 4 core security services, lists Defender quarantine (read-only) |
+| Fix System Errors | Runs DISM `/RestoreHealth` and SFC `/scannow` |
+| Reset Network Stack | Winsock + TCP/IP reset, DNS and ARP flush (restart needed) |
+| Fix Windows Update | Renames the update cache folders (kept as `*.old.<timestamp>`) and restarts the update services |
+| Fix Stuck Printer | Clears the print queue and restarts the spooler |
+| Fix Icons & Thumbnails | Rebuilds the icon and thumbnail cache |
+| Fix No Sound / Fix Bluetooth | Restarts the Windows audio / Bluetooth services |
+| Fix Wrong Date & Time | Re-syncs the clock with Windows time |
+| Reset Microsoft Store | Runs `wsreset` |
+| Scan Disk for Errors | Read-only `chkdsk C: /scan` |
+| Empty Recycle Bin | Permanently empties the Recycle Bin |
 | Unstick Frozen Taskbar / Slow PC | Restarts `explorer.exe` |
-| Restore Defender Quarantine | Lists quarantined items first, then restores **all** of them only after you confirm |
+| Fix Broken .exe & File Associations | Resets the system file types for `.exe .com .bat .cmd .lnk .msi .reg` and removes per-user overrides |
+| Fix Black Screen / Flicker | Restarts the graphics adapter (disable/enable) and lists the driver. The tab also shows the shortcut keys (Win+Ctrl+Shift+B, Win+P, ...) |
+| Fix Missing Network Adapter | Re-enables disabled adapters, rescans hardware, restarts the network services |
+| Fix Slow Boot | Opens the **Startup** tab |
+| Find What's Eating Disk Space | Opens the **Disk** tab |
+| Review Defender Quarantine | Opens Windows Security's own *Protection history* page (WinFixy never restores quarantined files itself) |
+
+**Run All Fixes** runs the routine, safe-to-repeat fixes one after another with
+a combined report. It asks for confirmation first and lists what is *not*
+included (Recycle Bin, graphics restart, network reset/adapter repair, update
+reset, printer and Bluetooth) because those have side effects you should choose
+deliberately.
+
+After every task a **Before → After** card shows free disk space, free memory
+and whether the internet is reachable.
+
+## Startup tab (slow boot)
+
+Lists the apps that launch at sign-in (the registry `Run` keys) with the last boot
+time. Each switch uses the same `StartupApproved` flags as Task Manager, so
+nothing is deleted and every change is reversible.
+
+## Disk tab
+
+A **read-only** scan of a drive or folder showing the biggest folders and
+files, with *Scan inside* and *Show in Explorer* shortcuts. Nothing is deleted.
 
 ## Rescue tools (Rescue Tools tab)
 
@@ -65,6 +104,21 @@ successful CI run. Open the run's **Summary** page and download the
 `winfixy-<commit-sha>` artifact. For a versioned release, push a `v*` tag or run
 the **Release** workflow manually; those builds include a SHA256 checksum.
 
+### Verify your download
+
+Every release and every build of `main` is built by GitHub Actions, never on a
+personal PC, and ships with:
+
+* a **SHA-256** checksum (`winfixy.exe.sha256`),
+* a **build provenance attestation** — check it with
+  `gh attestation verify winfixy.exe --repo <owner>/WinFixy`,
+* a **VirusTotal** report linked from the release notes (add a free API key as the
+  repository secret `VT_API_KEY` to enable the upload).
+
+The exe also carries full version information (File properties → Details).
+If Windows SmartScreen shows a warning for an unsigned build, choose
+*More info → Run anyway*; the checks above let you confirm the file first.
+
 ### Release hardening
 
 `[profile.release]` uses `strip = true`, `lto = true`, `codegen-units = 1`,
@@ -73,10 +127,12 @@ packed binaries are a common trigger for Windows Defender false positives.
 
 ## Notes
 
-- Windows defender might flag the program as suspicious because it's using powershell
-  commands for running the fixes.
-- The source is built completely by claude.ai and z.ai while i just added
-  the donation links and tested te program.
+- **Activity log:** everything WinFixy does is appended to
+  `%LOCALAPPDATA%\WinFixy\logs\winfixy.log` (use *Open log* in the footer). The log
+  stays on your PC.
+- **Display scaling:** the layout reflows to the window size and honours Windows
+  display scaling; the footer has UI zoom buttons (also Ctrl + / Ctrl −).
+
 - All fixes report success/failure honestly (exit codes and service status, not
   wishful thinking). Windows Tamper Protection (0x80070005) is detected and called out.
 - In debug builds a worker-task crash is caught and the UI re-enables its
