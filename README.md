@@ -115,6 +115,8 @@ personal PC, and ships with:
 * a **VirusTotal** report linked from the release notes (add a free API key as the
   repository secret `VT_API_KEY` to enable the upload).
 
+**VirusTotal report for the compiled build:** [view the scan](https://www.virustotal.com/gui/file/73758bc090740cda36985fbf45f9747c797db70785fe1e4297bc9d135f2820b8/detection) (SHA-256 `73758bc090740cda36985fbf45f9747c797db70785fe1e4297bc9d135f2820b8`). Compare that hash with your download: `certutil -hashfile winfixy.exe SHA256`. Each new release links its own report in the release notes.
+
 The exe also carries full version information (File properties → Details).
 If Windows SmartScreen shows a warning for an unsigned build, choose
 *More info → Run anyway*; the checks above let you confirm the file first.
