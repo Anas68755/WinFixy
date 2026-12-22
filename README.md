@@ -1,144 +1,171 @@
-# WinFixy (1-Click PC Rescue)
+<div align="center">
 
-A small, free Windows GUI utility (Rust + egui) that fixes common PC problems with
-one click. Runs elevated (requireAdministrator manifest) and shells out to
-PowerShell / built-in Windows tools — nothing is installed, no background service.
+# 🛠️ WinFixy
 
-**One edition, everything unlocked.** WinFixy used to have a paid Pro Rescue Pack;
-the lock is gone — all rescue tools ship in this single binary, and the project is
-supported by donations instead (see the Donate tab in the app and the section below).
+### Fix your Windows PC in one click — and see exactly what it does before it does it.
 
-## Fixes (Fixes tab)
+Free • Open source • No telemetry • No installer • No ads
 
-Every fix is a button. **Preview before running** is on by default: clicking a
-fix first shows the exact commands it will run and any side effects, and you
-confirm. Type in the search box to filter (try `wifi`, `sound`, `slow`, `printer`).
+[![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows&logoColor=white)](#-quick-start)
+[![Built with Rust](https://img.shields.io/badge/built%20with-Rust-dea584?logo=rust&logoColor=white)](#-build-from-source)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![CI](https://github.com/Anas68755/WinFixy/actions/workflows/ci.yml/badge.svg)](https://github.com/Anas68755/WinFixy/actions/workflows/ci.yml)
 
-| Fix | What it does |
+[**⬇ Download**](../../releases/latest) · [**What it fixes**](#-what-it-fixes) · [**Is it safe?**](#-is-it-safe) · [**Support the project**](#-support-winfixy)
+
+</div>
+
+<!-- Add a screenshot here:  ![WinFixy](docs/screenshot.png) -->
+
+---
+
+## ✨ Why WinFixy?
+
+Windows problems have well-known fixes, but they're scattered across PowerShell
+commands, registry tweaks and forum threads. WinFixy puts the proven ones behind
+**one button each** — and is built so you never have to trust it blindly.
+
+- **One click, not twenty commands.** Wi-Fi down? Sound gone? Updates stuck? Click, done.
+- **Preview before you run.** Every fix shows the exact commands and side effects first. You confirm.
+- **Run All** for a full tune-up, with a clear warning and a combined report.
+- **Before → After.** See free disk space, free memory and internet status change after each task.
+- **Search** across all fixes: type `sound`, `slow`, `printer`, `black screen`.
+- **Honest results.** Success and failure come from real exit codes and service states, not wishful thinking.
+- **Light and portable.** One small `.exe`. Nothing is installed, no background service.
+- **Scales with your screen.** Responsive layout, Windows display scaling, and built-in UI zoom.
+
+## 🔧 What it fixes
+
+| Problem | WinFixy does |
 | --- | --- |
-| Fix Wi-Fi & Internet | Restarts the active network adapter, flushes DNS, renews the IP (scoped to that adapter), then pings 1.1.1.1 to verify |
-| Free Up Disk Space | Cleans `%TEMP%` and `C:\Windows\Temp`, reports how much was freed |
-| Fix Windows Security (0x87E10BC6) | Re-registers the Security Health UI, starts + verifies the 4 core security services, lists Defender quarantine (read-only) |
-| Fix System Errors | Runs DISM `/RestoreHealth` and SFC `/scannow` |
-| Reset Network Stack | Winsock + TCP/IP reset, DNS and ARP flush (restart needed) |
-| Fix Windows Update | Renames the update cache folders (kept as `*.old.<timestamp>`) and restarts the update services |
-| Fix Stuck Printer | Clears the print queue and restarts the spooler |
-| Fix Icons & Thumbnails | Rebuilds the icon and thumbnail cache |
-| Fix No Sound / Fix Bluetooth | Restarts the Windows audio / Bluetooth services |
-| Fix Wrong Date & Time | Re-syncs the clock with Windows time |
-| Reset Microsoft Store | Runs `wsreset` |
-| Scan Disk for Errors | Read-only `chkdsk C: /scan` |
-| Empty Recycle Bin | Permanently empties the Recycle Bin |
-| Unstick Frozen Taskbar / Slow PC | Restarts `explorer.exe` |
-| Fix Broken .exe & File Associations | Resets the system file types for `.exe .com .bat .cmd .lnk .msi .reg` and removes per-user overrides |
-| Fix Black Screen / Flicker | Restarts the graphics adapter (disable/enable) and lists the driver. The tab also shows the shortcut keys (Win+Ctrl+Shift+B, Win+P, ...) |
-| Fix Missing Network Adapter | Re-enables disabled adapters, rescans hardware, restarts the network services |
-| Fix Slow Boot | Opens the **Startup** tab |
-| Find What's Eating Disk Space | Opens the **Disk** tab |
-| Review Defender Quarantine | Opens Windows Security's own *Protection history* page (WinFixy never restores quarantined files itself) |
+| No internet / Wi-Fi keeps dropping | Restarts the adapter, flushes DNS, renews the IP, tests the connection |
+| Network adapter missing | Re-enables adapters, rescans hardware, restarts network services |
+| Network completely broken | Winsock + TCP/IP reset |
+| Windows Update stuck or failing | Resets the update cache and services (old folders are kept, not deleted) |
+| Windows Security won't open (`0x87E10BC6`) | Re-registers the app, verifies the core security services |
+| Corrupt system files | DISM `/RestoreHealth` + SFC `/scannow` |
+| Programs won't open / broken `.exe` associations | Restores the Windows defaults for `.exe .com .bat .cmd .lnk .msi .reg` |
+| Black screen or flickering display | Restarts the graphics adapter — plus an on-screen cheat sheet of the rescue keys (Win+Ctrl+Shift+B and friends) |
+| No sound | Restarts the Windows audio services |
+| Bluetooth won't connect | Restarts the Bluetooth service |
+| Wrong date and time | Re-syncs with Windows time |
+| Stuck print jobs | Clears the print queue, restarts the spooler |
+| Blank icons / thumbnails | Rebuilds the icon cache |
+| Frozen taskbar / slow desktop | Restarts Windows Explorer |
+| Microsoft Store acting up | Resets the Store cache |
+| Disk full | Cleans temp files, empties the Recycle Bin, and shows what's using the space |
+| Disk errors | Read-only `chkdsk` scan |
 
-**Run All Fixes** runs the routine, safe-to-repeat fixes one after another with
-a combined report. It asks for confirmation first and lists what is *not*
-included (Recycle Bin, graphics restart, network reset/adapter repair, update
-reset, printer and Bluetooth) because those have side effects you should choose
-deliberately.
+### Beyond one-click fixes
 
-After every task a **Before → After** card shows free disk space, free memory
-and whether the internet is reachable.
+- **🚀 Startup tab — fix slow boot.** See every app that launches at sign-in and the
+  last boot time. Switch apps off or on with the same flags Task Manager uses —
+  nothing is deleted, everything is reversible.
+- **💽 Disk tab — find what's eating your space.** A **read-only** scan of any drive or
+  folder showing the biggest folders and files, with *Scan inside* and *Show in Explorer*.
+- **🧰 Rescue Tools tab.** Full 1-Click Rescue Sequence (creates a System Restore point
+  first), System Restore point, PC Health Report export (.txt), and saved Custom DNS
+  profiles (Cloudflare, Quad9, ...).
 
-## Startup tab (slow boot)
+## 🛡️ Is it safe?
 
-Lists the apps that launch at sign-in (the registry `Run` keys) with the last boot
-time. Each switch uses the same `StartupApproved` flags as Task Manager, so
-nothing is deleted and every change is reversible.
+WinFixy changes real system settings, so it earns trust the hard way:
 
-## Disk tab
-
-A **read-only** scan of a drive or folder showing the biggest folders and
-files, with *Scan inside* and *Show in Explorer* shortcuts. Nothing is deleted.
-
-## Rescue tools (Rescue Tools tab)
-
-| Tool | What it does |
-| --- | --- |
-| Run Full 1-Click Rescue Sequence | Creates a System Restore point first, then runs network repair, junk cleanup, Windows Security check and shell refresh — with one summary report |
-| Create System Restore Point | `Checkpoint-Computer` with restore frequency temporarily relaxed |
-| Export PC Health Report (.txt) | OS, CPU, RAM, disks, uptime, Defender and network info to a timestamped .txt on your Desktop |
-| Custom DNS Profiles | Save DNS server pairs (e.g. Cloudflare, Quad9) and apply or reset them per network adapter; persisted to `%APPDATA%\\winfixy\\dns_profiles.txt` |
-
-## Donate (Donate tab)
-
-WinFixy is free — donations keep it that way. The Donate tab has one button per
-currency:
-
-* **Donate in CTC** — opens the CTC pay link (`https://nc-wallet.com/pay/donatee`)
-  in your browser, with a scannable QR code shown right beside the button.
-* Crypto address buttons (BTC, ETH, USDT TRC-20, LTC, DOGE, XMR, SOL, XRP, TRX,
-  BNB BEP-20, BCH, DASH) — copy the wallet address to your clipboard in one click;
-  the address is displayed too so you can verify it before sending.
-
-### Adding your wallet addresses (developers)
-
-Everything lives in one table: [`src/donations.rs`](src/donations.rs).
-
-* `Kind::Url` entries open `value` in the browser (payment links).
-* `Kind::Address` entries copy `value` to the clipboard.
-* Replace each `PASTE-YOUR-...-HERE` placeholder with your real address — buttons
-  with placeholders render disabled with a reminder.
-* Optional QR: drop a PNG into `assets/` and add
-  `qr: Some(include_bytes!("../assets/your_qr.png"))` to the entry (see the CTC
-  entry for a working example; `assets/qr_ctc.png` is checked in).
-
-## Build
-
-```
-cargo build --release        # or: powershell -File build.ps1
-```
-
-Result: `target\release\winfixy.exe` (Windows 10/11; the manifest step in
-`build.rs` requires a Windows host for the resource compilation. Cross-checking
-from other OSes works with `cargo check`.)
-
-GitHub Actions also publishes the executable as a downloadable artifact on each
-successful CI run. Open the run's **Summary** page and download the
-`winfixy-<commit-sha>` artifact. For a versioned release, push a `v*` tag or run
-the **Release** workflow manually; those builds include a SHA256 checksum.
+- **Open source (MIT).** Every command it runs is in this repository. Read it.
+- **Preview mode.** The default. Nothing runs until you've seen what it will do.
+- **Activity log.** Everything WinFixy does is written to
+  `%LOCALAPPDATA%\WinFixy\logs\winfixy.log` (button in the app). It never leaves your PC.
+- **No telemetry, no accounts, no license keys, no network calls of its own.**
+- **Reversible by design.** Update folders are renamed, not deleted. Startup apps are toggled, not removed.
+  Defender quarantine is *not* touched — WinFixy only opens Windows Security's own history page.
+- **Built in public.** Releases are compiled by GitHub Actions, not on a personal PC, with a
+  signed **build provenance attestation**, a **SHA-256** checksum and a **VirusTotal** scan.
+- **No packers, no obfuscation.** A plain MSVC build with full version information.
 
 ### Verify your download
 
-Every release and every build of `main` is built by GitHub Actions, never on a
-personal PC, and ships with:
+```powershell
+# 1. Compare the checksum with the .sha256 file on the release page
+certutil -hashfile winfixy.exe SHA256
 
-* a **SHA-256** checksum (`winfixy.exe.sha256`),
-* a **build provenance attestation** — check it with
-  `gh attestation verify winfixy.exe --repo <owner>/WinFixy`,
-* a **VirusTotal** report linked from the release notes (add a free API key as the
-  repository secret `VT_API_KEY` to enable the upload).
+# 2. Prove it was built by this repository's workflow (needs the GitHub CLI)
+gh attestation verify winfixy.exe --repo Anas68755/WinFixy
+```
 
-**VirusTotal report for the compiled build:** [view the scan](https://www.virustotal.com/gui/file/73758bc090740cda36985fbf45f9747c797db70785fe1e4297bc9d135f2820b8/detection) (SHA-256 `73758bc090740cda36985fbf45f9747c797db70785fe1e4297bc9d135f2820b8`). Compare that hash with your download: `certutil -hashfile winfixy.exe SHA256`. Each new release links its own report in the release notes.
+🔍 **VirusTotal report for a compiled build:**
+[view the scan](https://www.virustotal.com/gui/file/73758bc090740cda36985fbf45f9747c797db70785fe1e4297bc9d135f2820b8/detection)
+(SHA-256 `73758bc090740cda36985fbf45f9747c797db70785fe1e4297bc9d135f2820b8`).
+Each release links its own report in the release notes.
 
-The exe also carries full version information (File properties → Details).
-If Windows SmartScreen shows a warning for an unsigned build, choose
-*More info → Run anyway*; the checks above let you confirm the file first.
+## 🚀 Quick start
 
-### Release hardening
+1. Download `winfixy.exe` from the [latest release](../../releases/latest).
+2. Double-click it and accept the Windows admin prompt (UAC).
+3. Pick a fix — or press **Run All Fixes**.
 
-`[profile.release]` uses `strip = true`, `lto = true`, `codegen-units = 1`,
-`panic = "abort"` and `opt-level = "z"`. No EXE packers (UPX etc.) are used —
-packed binaries are a common trigger for Windows Defender false positives.
+**Requirements:** Windows 10 or 11. Nothing to install.
 
-## Notes
+## ❓ FAQ
 
-- **Activity log:** everything WinFixy does is appended to
-  `%LOCALAPPDATA%\WinFixy\logs\winfixy.log` (use *Open log* in the footer). The log
-  stays on your PC.
-- **Display scaling:** the layout reflows to the window size and honours Windows
-  display scaling; the footer has UI zoom buttons (also Ctrl + / Ctrl −).
+**Why does it ask for administrator rights?**
+Restarting services, repairing system files and resetting the network stack all require
+them. The app declares this in its manifest so Windows asks once, up front.
 
-- All fixes report success/failure honestly (exit codes and service status, not
-  wishful thinking). Windows Tamper Protection (0x80070005) is detected and called out.
-- In debug builds a worker-task crash is caught and the UI re-enables its
-  buttons; release builds use `panic = "abort"` (release hardening).
-- No telemetry, no license checks, no key system — the app works fully offline
-  (donation links and pages obviously need a browser).
-- License: MIT (see `LICENSE`).
+**Windows SmartScreen shows a warning.**
+Builds aren't code-signed yet, and SmartScreen warns about any new, unsigned program.
+Verify the checksum and attestation above, then choose *More info → Run anyway*.
+
+**Why does my antivirus mention PowerShell?**
+Several fixes run built-in Windows tools (PowerShell, DISM, SFC, netsh). They run hidden so no
+console windows flash up. Preview mode shows the commands, and the log records them.
+
+**Can it break something?**
+Each fix lists its side effects before it runs. Create a restore point first with
+*Rescue Tools → Create System Restore Point* if you want extra safety.
+
+**Does it need internet?**
+Not for most fixes. DISM may need it to download repair files.
+
+## 💛 Support WinFixy
+
+WinFixy is free and stays free. If it rescued your PC, a donation of any size keeps development going.
+The **Donate** tab has buttons for CTC (with a scannable QR code), BTC, ETH and USDT (TRC-20).
+
+## 🧑‍💻 Build from source
+
+```powershell
+git clone https://github.com/Anas68755/WinFixy.git
+cd WinFixy
+cargo build --release        # or: powershell -File build.ps1
+```
+
+The result is `target\release\winfixy.exe`. Resource compilation (icon, manifest, version
+info) needs a Windows host; `cargo check` and `cargo test` work on any OS.
+
+<details>
+<summary><b>Project layout</b></summary>
+
+| File | Purpose |
+| --- | --- |
+| `src/main.rs` | App shell, fix engines, theme, before/after snapshots |
+| `src/fixes.rs` | The fix table, search, preview dialog, Run All |
+| `src/extras.rs` | Startup manager and disk usage finder |
+| `src/rescue.rs` | Rescue Tools tab |
+| `src/donations.rs` | Donate tab — edit the table to change wallets/links |
+| `src/applog.rs` | Activity log |
+| `build.rs` | Icon, admin manifest, version information |
+
+Release profile: `strip`, `lto`, `codegen-units = 1`, `panic = "abort"`, `opt-level = "z"`.
+Releases are produced by `.github/workflows/release.yml` — push a `v*` tag.
+
+</details>
+
+## 📄 License
+
+[MIT](LICENSE) — free to use, modify and share.
+
+<div align="center">
+
+**If WinFixy saved you an afternoon, ⭐ star the repo and tell a friend.**
+
+</div>
