@@ -11,7 +11,7 @@ Free • Open source • No telemetry • No installer • No ads
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![CI](https://github.com/Anas68755/WinFixy/actions/workflows/ci.yml/badge.svg)](https://github.com/Anas68755/WinFixy/actions/workflows/ci.yml)
 
-[**⬇ Download**](../../releases/latest) · [**What it fixes**](#-what-it-fixes) · [**Is it safe?**](#-is-it-safe) · [**Support the project**](#-support-winfixy)
+[**⬇ Download**](../../releases/latest) · [**What it fixes**](#-what-it-fixes) · [**Is it safe?**](#-is-it-safe?) · [**Support the project**](#-support-winfixy)
 
 </div>
 
