@@ -11,7 +11,9 @@ Free • Open source • No telemetry • No installer • No ads
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![CI](https://github.com/Anas68755/WinFixy/actions/workflows/ci.yml/badge.svg)](https://github.com/Anas68755/WinFixy/actions/workflows/ci.yml)
 
-[**⬇ Download**](../../releases/latest) · [**What it fixes**](#-what-it-fixes) · [**Is it safe?**](#-is-it-safe?) · [**Support the project**](#-support-winfixy)
+🌐 **English** | [العربية](README.ar.md)
+
+[**⬇ Download**](../../releases/latest) · [**What it fixes**](#-what-it-fixes) · [**Is it safe?**](#-is-it-safe) · [**Support the project**](#-support-winfixy)
 
 </div>
 
@@ -33,6 +35,7 @@ commands, registry tweaks and forum threads. WinFixy puts the proven ones behind
 - **Honest results.** Success and failure come from real exit codes and service states, not wishful thinking.
 - **Light and portable.** One small `.exe`. Nothing is installed, no background service.
 - **Scales with your screen.** Responsive layout, Windows display scaling, and built-in UI zoom.
+- **English and Arabic.** Switch the whole app (including right-to-left Arabic text) with the language button in the footer. Your choice is remembered.
 
 ## 🔧 What it fixes
 
