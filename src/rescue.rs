@@ -420,28 +420,27 @@ if ($ad) {
     impl PcRescueApp {
         pub(crate) fn show_rescue_tab(&mut self, ui: &mut egui::Ui) {
             ui.add_enabled_ui(!self.is_busy, |ui| {
-                if ui
-                    .add_sized(
-                        egui::vec2(ui.available_width().min(560.0), 100.0),
-                        egui::Button::new(
-                            "Run Full 1-Click Rescue Sequence\n\nRestore point + network + junk + security + shell",
-                        ),
-                    )
-                    .clicked()
+                if crate::i18n::tile(
+                    ui,
+                    egui::vec2(ui.available_width().min(560.0), 100.0),
+                    "Run Full 1-Click Rescue Sequence",
+                    "Restore point + network + junk + security + shell",
+                )
+                .clicked()
                 {
                     self.start_task(task_full);
                 }
 
                 ui.add_space(10.0);
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Create System Restore Point").clicked() {
+                    if ui.button(crate::i18n::show("Create System Restore Point")).clicked() {
                         self.start_task(task_restore_point);
                     }
-                    if ui.button("Export PC Health Report (.txt)").clicked() {
+                    if ui.button(crate::i18n::show("Export PC Health Report (.txt)")).clicked() {
                         self.start_task(task_health_report);
                     }
                     if let Some(p) = self.rescue.last_report_path.clone() {
-                        if ui.button("Show in Explorer").clicked() {
+                        if ui.button(crate::i18n::show("Show in Explorer")).clicked() {
                             let _ = Command::new("explorer").args(["/select,", &p]).spawn();
                         }
                     }
@@ -449,7 +448,7 @@ if ($ad) {
 
                 ui.add_space(10.0);
                 ui.separator();
-                ui.heading("DNS Profiles");
+                crate::i18n::heading(ui, "DNS Profiles");
                 ui.add_space(4.0);
 
                 let adapter_text = self
@@ -458,8 +457,9 @@ if ($ad) {
                     .and_then(|i| self.rescue.adapters.get(i))
                     .map(|a| format!("{} ({})", a.name, a.status))
                     .unwrap_or_else(|| "— pick one after Refresh —".to_owned());
+                let adapter_text = crate::i18n::show(&adapter_text);
                 ui.horizontal(|ui| {
-                    egui::ComboBox::from_label("Target adapter:")
+                    egui::ComboBox::from_label(crate::i18n::show("Target adapter:"))
                         .selected_text(adapter_text)
                         .width(320.0)
                         .show_ui(ui, |ui| {
@@ -471,7 +471,7 @@ if ($ad) {
                                 );
                             }
                         });
-                    if ui.button("Refresh").clicked() {
+                    if ui.button(crate::i18n::show("Refresh")).clicked() {
                         self.start_task(task_dns_refresh);
                     }
                 });
@@ -481,7 +481,7 @@ if ($ad) {
                 let mut remove_idx: Option<usize> = None;
                 let mut apply_idx: Option<usize> = None;
                 if profiles.is_empty() {
-                    ui.small("No saved profiles yet — add one below (e.g. Cloudflare: 1.1.1.1 / 1.0.0.1).");
+                    crate::i18n::small(ui, "No saved profiles yet — add one below (e.g. Cloudflare: 1.1.1.1 / 1.0.0.1).");
                 } else {
                     for (i, p) in profiles.iter().enumerate() {
                         let label = if p.secondary.is_empty() {
@@ -491,7 +491,7 @@ if ($ad) {
                         };
                         ui.horizontal(|ui| {
                             ui.selectable_value(&mut self.rescue.selected_dns, Some(i), label);
-                            if ui.button("Apply").clicked() {
+                            if ui.button(crate::i18n::show("Apply")).clicked() {
                                 apply_idx = Some(i);
                             }
                             if ui.button("✖").clicked() {
@@ -531,22 +531,22 @@ if ($ad) {
 
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Name:");
+                    crate::i18n::label(ui, "Name:");
                     ui.add(
                         egui::TextEdit::singleline(&mut self.rescue.dns_name_input)
                             .desired_width(140.0),
                     );
-                    ui.label("Primary:");
+                    crate::i18n::label(ui, "Primary:");
                     ui.add(
                         egui::TextEdit::singleline(&mut self.rescue.dns_primary_input)
                             .desired_width(150.0),
                     );
-                    ui.label("Secondary:");
+                    crate::i18n::label(ui, "Secondary:");
                     ui.add(
                         egui::TextEdit::singleline(&mut self.rescue.dns_secondary_input)
                             .desired_width(150.0),
                     );
-                    if ui.button("Save profile").clicked() {
+                    if ui.button(crate::i18n::show("Save profile")).clicked() {
                         let name = self.rescue.dns_name_input.trim().to_owned();
                         let prim = self.rescue.dns_primary_input.trim().to_owned();
                         let sec = self.rescue.dns_secondary_input.trim().to_owned();
@@ -574,7 +574,7 @@ if ($ad) {
                 });
 
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Apply selected profile").clicked() {
+                    if ui.button(crate::i18n::show("Apply selected profile")).clicked() {
                         match self
                             .rescue
                             .selected_dns
@@ -605,7 +605,7 @@ if ($ad) {
                             }
                         }
                     }
-                    if ui.button("Reset to Automatic (DHCP)").clicked() {
+                    if ui.button(crate::i18n::show("Reset to Automatic (DHCP)")).clicked() {
                         let Some(ad) = self
                             .rescue
                             .selected_adapter
@@ -628,7 +628,7 @@ if ($ad) {
                     ui.add_space(8.0);
                     egui::Frame::group(ui.style()).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(&self.detail_report);
+                        crate::i18n::label(ui, &self.detail_report);
                     });
                 }
             });

@@ -107,9 +107,10 @@ fn open_url(url: &str) {
 
 impl PcRescueApp {
     pub fn show_donate_tab(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Support WinFixy");
+        crate::i18n::heading(ui, "Support WinFixy");
         ui.add_space(4.0);
-        ui.label(
+        crate::i18n::label(
+            ui,
             "WinFixy is free and open source (MIT). If it rescued your PC, a donation of any \
              size keeps development going. Thank you!",
         );
@@ -142,7 +143,7 @@ impl PcRescueApp {
                     ui.vertical(|ui| {
                         self.donate_button(ui, d);
                         ui.add_space(4.0);
-                        ui.small(d.note);
+                        crate::i18n::small(ui, d.note);
                     });
                     if let Some(tex) = &self.donate_qr {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -150,16 +151,17 @@ impl PcRescueApp {
                         });
                     }
                 });
-                ui.small("Scan the QR code with your wallet app, or use the button.");
+                crate::i18n::small(ui, "Scan the QR code with your wallet app, or use the button.");
             });
             ui.add_space(8.0);
         }
 
         ui.separator();
         ui.add_space(4.0);
-        ui.heading("Crypto addresses");
+        crate::i18n::heading(ui, "Crypto addresses");
         ui.add_space(4.0);
-        ui.small(
+        crate::i18n::small(
+            ui,
             "Buttons copy the address to your clipboard. The address is shown too — verify it \
              before sending.",
         );
@@ -174,14 +176,14 @@ impl PcRescueApp {
                             ui.vertical(|ui| {
                                 self.donate_button(ui, d);
                                 ui.monospace(d.value);
-                                ui.small(d.note);
+                                crate::i18n::small(ui, d.note);
                             });
                         });
                     }
                     Kind::Url => {
                         ui.horizontal(|ui| {
                             self.donate_button(ui, d);
-                            ui.small(d.note);
+                            crate::i18n::small(ui, d.note);
                         });
                     }
                 }
@@ -196,13 +198,13 @@ impl PcRescueApp {
         if is_placeholder(d.value) {
             ui.add_enabled(
                 false,
-                egui::Button::new(egui::RichText::new(d.label).weak()),
+                egui::Button::new(egui::RichText::new(crate::i18n::show(d.label)).weak()),
             );
 
-            ui.small("(developer: set your wallet address in src/donations.rs)");
+            crate::i18n::small(ui, "(developer: set your wallet address in src/donations.rs)");
             return;
         }
-        if ui.button(d.label).clicked() {
+        if ui.button(crate::i18n::show(d.label)).clicked() {
             match d.kind {
                 Kind::Url => {
                     open_url(d.value);
@@ -219,4 +221,3 @@ impl PcRescueApp {
         }
     }
 }
-

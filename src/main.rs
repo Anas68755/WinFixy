@@ -15,7 +15,12 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod applog;
 mod donations;
+mod extras;
+mod fixes;
+mod i18n;
+mod i18n_ar;
 mod rescue;
 
 // --------------------------------------------------------------------------
@@ -166,7 +171,8 @@ if ($failed -eq 0) { Write-Output 'SECUI|OK' } else { exit 1 }"#;
 enum TaskMessage {
     Status(String),
     Report(String),
-    QuarantineListed(String),
+    /// Before/after comparison shown under the report.
+    Summary(String),
     /// Health report saved (path enables "Show in Explorer").
     SavedFile(String),
     /// Refreshed adapter list for the DNS profile UI.
@@ -174,9 +180,11 @@ enum TaskMessage {
     Done(String),
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Fixes,
+    Startup,
+    Disk,
     RescueTools,
     Donate,
 }
@@ -197,7 +205,14 @@ struct PcRescueApp {
     status_text: String,
     detail_report: String,
     rx: Option<Receiver<TaskMessage>>,
-    quarantine_listed: Option<String>,
+    /// Before/after comparison of the last task.
+    summary: String,
+    /// Fixes tab: search text, preview toggle, pending confirmation dialog.
+    search: String,
+    preview_mode: bool,
+    pending: Option<fixes::Pending>,
+    /// Startup manager + disk usage finder state.
+    extras: extras::ExtrasState,
     /// Rescue-tool UI state (adapters, DNS profiles, last report path).
     rescue: rescue::RescueState,
     /// Donation tab state (lazily-built QR textures).
@@ -510,7 +525,7 @@ fn security_core(tx: &Sender<TaskMessage>) -> String {
             notes.push("✔ Defender quarantine is clean.".into());
         } else {
             problems += 1;
-            notes.push("⚠ Quarantined items detected — use 'Restore Defender Quarantine' if a legit ISO/tool got blocked.".into());
+            notes.push("⚠ Quarantined items detected — open 'Review Defender Quarantine' to check them if a legitimate file got blocked.".into());
         }
     } else {
         notes.push("ℹ Defender's MpCmdRun.exe not found — skipped quarantine check.".into());
@@ -528,74 +543,6 @@ fn security_core(tx: &Sender<TaskMessage>) -> String {
             "Done with {} warning(s) — see report. Restart the PC if the panel still won't open.",
             problems
         )
-    }
-}
-
-fn quarantine_list_core(tx: &Sender<TaskMessage>) -> String {
-    let _ = tx.send(TaskMessage::Status(
-        "Listing Defender quarantine items...".into(),
-    ));
-    let Some(mp) = mpcmdrun_path() else {
-        let _ = tx.send(TaskMessage::Report(
-            "ℹ Could not locate Defender MpCmdRun.exe on this PC.".into(),
-        ));
-        return "Could not locate Defender MpCmdRun.exe on this PC.".to_owned();
-    };
-    let res = run_cmd(mp.to_str().unwrap_or_default(), &["-Restore", "-ListAll"]);
-    let out = res.output;
-    let lower = out.to_lowercase();
-    let clean = out.is_empty()
-        || lower.contains("no item")
-        || lower.contains("no quarantined")
-        || lower.contains("no threatened")
-        || lower.contains("0 items");
-    if clean {
-        let _ = tx.send(TaskMessage::QuarantineListed(String::new()));
-        let _ = tx.send(TaskMessage::Report(
-            "✔ Quarantine is clean — nothing to restore.".into(),
-        ));
-        return "Done! Defender quarantine is clean.".to_owned();
-    }
-    if lower.contains("0x80070005") || lower.contains("access is denied") {
-        let _ = tx.send(TaskMessage::Report(
-            "⚠ Quarantine list is blocked (0x80070005). Temporarily turn Tamper Protection off and retry.".into(),
-        ));
-        return "Quarantine list blocked by Tamper Protection.".to_owned();
-    }
-    let _ = tx.send(TaskMessage::QuarantineListed(out.clone()));
-    let _ = tx.send(TaskMessage::Report(format!(
-        "⚠ Quarantined items found:\n{}\n\nReview the list. Click 'Restore ALL listed items' ONLY if you recognize them (e.g. your own ISO/tool).",
-        out
-    )));
-    "Found quarantined items — review the list above before restoring.".to_owned()
-}
-
-fn quarantine_restore_core(tx: &Sender<TaskMessage>) -> String {
-    let _ = tx.send(TaskMessage::Status("Restoring quarantined items...".into()));
-    let Some(mp) = mpcmdrun_path() else {
-        return "Could not locate Defender MpCmdRun.exe on this PC.".to_owned();
-    };
-    let res = run_cmd(mp.to_str().unwrap_or_default(), &["-Restore", "-All"]);
-    let lower = res.output.to_lowercase();
-    if lower.contains("0x80070005") || lower.contains("access is denied") {
-        let _ = tx.send(TaskMessage::Report(
-            "⚠ Restore blocked by Tamper Protection (0x80070005). Temporarily turn it off (Windows Security → Virus & threat protection settings), then retry.".into(),
-        ));
-        return "Restore blocked by Tamper Protection.".to_owned();
-    }
-    if res.ok {
-        let _ = tx.send(TaskMessage::Report(
-            "✔ Restore command completed — fresh quarantine state below.".into(),
-        ));
-        // Re-list so the confirm button reflects reality (and disappears when clean).
-        quarantine_list_core(tx);
-        "Restore finished — final quarantine state shown above.".to_owned()
-    } else {
-        let _ = tx.send(TaskMessage::Report(format!(
-            "⚠ MpCmdRun restore failed: {}",
-            truncate(&res.output, 200)
-        )));
-        "Restore failed — see report.".to_owned()
     }
 }
 
@@ -736,16 +683,6 @@ fn task_unstick(tx: Sender<TaskMessage>) {
     let _ = tx.send(TaskMessage::Done(s));
 }
 
-fn task_quarantine_list(tx: Sender<TaskMessage>) {
-    let s = quarantine_list_core(&tx);
-    let _ = tx.send(TaskMessage::Done(s));
-}
-
-fn task_quarantine_restore(tx: Sender<TaskMessage>) {
-    let s = quarantine_restore_core(&tx);
-    let _ = tx.send(TaskMessage::Done(s));
-}
-
 // --------------------------------------------------------------------------
 // More fixes (v0.6) + the data-driven fix table
 // --------------------------------------------------------------------------
@@ -842,62 +779,6 @@ fn task_disk_scan(tx: Sender<TaskMessage>) {
     let _ = tx.send(TaskMessage::Done(s));
 }
 
-type TaskFn = fn(Sender<TaskMessage>);
-
-struct FixDef {
-    title: &'static str,
-    desc: &'static str,
-    run: TaskFn,
-}
-
-const ESSENTIAL_FIXES: &[FixDef] = &[
-    FixDef { title: "Fix Wi-Fi & Internet", desc: "Restarts adapter, flushes DNS & renews IP", run: task_wifi },
-    FixDef { title: "Free Up Disk Space", desc: "Clears safe temp & cache files", run: task_junk },
-    FixDef { title: "Fix Windows Security (0x87E10BC6)", desc: "Re-registers UI, checks services & quarantine", run: task_security },
-    FixDef { title: "Fix System Errors", desc: "Runs DISM & SFC system file repair", run: task_system_errors },
-];
-
-const EXTRA_FIXES: &[FixDef] = &[
-    FixDef { title: "Reset Network Stack", desc: "Winsock + TCP/IP reset (restart needed)", run: task_net_reset },
-    FixDef { title: "Fix Windows Update", desc: "Resets update cache & services", run: task_wu_reset },
-    FixDef { title: "Fix Stuck Printer", desc: "Clears print queue, restarts spooler", run: task_spooler },
-    FixDef { title: "Fix Icons & Thumbnails", desc: "Rebuilds the icon cache", run: task_icon_cache },
-    FixDef { title: "Fix No Sound", desc: "Restarts Windows audio services", run: task_audio },
-    FixDef { title: "Fix Bluetooth", desc: "Restarts the Bluetooth service", run: task_bluetooth },
-    FixDef { title: "Fix Wrong Date & Time", desc: "Re-syncs the clock with Windows time", run: task_clock },
-    FixDef { title: "Reset Microsoft Store", desc: "Clears the Store cache (wsreset)", run: task_store },
-    FixDef { title: "Scan Disk for Errors", desc: "Read-only chkdsk of drive C:", run: task_disk_scan },
-    FixDef { title: "Empty Recycle Bin", desc: "Permanently deletes recycled files", run: task_recycle },
-];
-
-/// Scale-friendly button grid: the column count and button size derive from
-/// the available width and the current font height, so it works at any DPI
-/// scale, zoom level or window size (1 column when narrow, up to 3 when wide).
-fn fix_grid(ui: &mut egui::Ui, id: &str, fixes: &[FixDef], tall: bool) -> Option<TaskFn> {
-    let gap = 14.0;
-    let line = ui.text_style_height(&egui::TextStyle::Body);
-    let avail = ui.available_width();
-    let cols = (((avail + gap) / (line * 14.0 + gap)).floor() as usize).clamp(1, 3);
-    let w = (avail - gap * (cols as f32 - 1.0)) / cols as f32;
-    let h = line * if tall { 5.6 } else { 4.6 };
-    let mut picked = None;
-    egui::Grid::new(id)
-        .num_columns(cols)
-        .spacing([gap, gap])
-        .show(ui, |ui| {
-            for (i, f) in fixes.iter().enumerate() {
-                let label = format!("{}\n\n{}", f.title, f.desc);
-                if ui.add_sized([w, h], egui::Button::new(label)).clicked() {
-                    picked = Some(f.run);
-                }
-                if (i + 1) % cols == 0 {
-                    ui.end_row();
-                }
-            }
-        });
-    picked
-}
-
 // --------------------------------------------------------------------------
 // Windows helpers
 // --------------------------------------------------------------------------
@@ -972,39 +853,158 @@ impl Default for PcRescueApp {
             status_text: "Ready. Click any button to fix common Windows issues.".to_owned(),
             detail_report: String::new(),
             rx: None,
-            quarantine_listed: None,
+            summary: String::new(),
+            search: String::new(),
+            preview_mode: true,
+            pending: None,
+            extras: extras::ExtrasState::new(),
             rescue: rescue::RescueState::load(),
             donate_qr: None,
         }
     }
 }
 
+/// Opens a Windows URI (e.g. `windowsdefender://history`) without a console flash.
+fn open_uri(uri: &str) {
+    let mut cmd = Command::new("cmd");
+    cmd.args(["/C", "start", "", uri]);
+    apply_no_window(&mut cmd);
+    let _ = cmd.spawn();
+}
+
+/// Opens a folder in Explorer.
+fn open_path(path: &std::path::Path) {
+    let _ = Command::new("explorer.exe").arg(path).spawn();
+}
+
+// --------------------------------------------------------------------------
+// Before / after snapshots
+// --------------------------------------------------------------------------
+
+#[derive(Clone, Default)]
+struct Snapshot {
+    free_disk: Option<u64>,
+    free_ram: Option<u64>,
+    online: bool,
+}
+
+fn internet_reachable() -> bool {
+    use std::net::{SocketAddr, TcpStream};
+    let addr: SocketAddr = ([1, 1, 1, 1], 443).into();
+    TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_ok()
+}
+
+fn snapshot() -> Snapshot {
+    let res = run_ps(
+        "$d = [System.IO.DriveInfo]::new($env:SystemDrive)\n$os = Get-CimInstance Win32_OperatingSystem\nWrite-Output ('SNAP|' + $d.AvailableFreeSpace + '|' + ([int64]$os.FreePhysicalMemory * 1024))",
+    );
+    let mut snap = Snapshot::default();
+    for line in res.output.lines() {
+        if let Some(rest) = line.strip_prefix("SNAP|") {
+            let mut it = rest.split('|');
+            snap.free_disk = it.next().and_then(|v| v.trim().parse().ok());
+            snap.free_ram = it.next().and_then(|v| v.trim().parse().ok());
+        }
+    }
+    snap.online = internet_reachable();
+    snap
+}
+
+fn signed_bytes(delta: i128) -> String {
+    match delta {
+        0 => "no change".to_owned(),
+        d if d > 0 => format!("+{}", format_bytes(d as u64)),
+        d => format!("−{}", format_bytes(d.unsigned_abs() as u64)),
+    }
+}
+
+fn describe_change(before: &Snapshot, after: &Snapshot) -> String {
+    let mut lines = Vec::new();
+    if let (Some(b), Some(a)) = (before.free_disk, after.free_disk) {
+        lines.push(format!(
+            "Free disk space: {} → {} ({})",
+            format_bytes(b),
+            format_bytes(a),
+            signed_bytes(a as i128 - b as i128)
+        ));
+    }
+    if let (Some(b), Some(a)) = (before.free_ram, after.free_ram) {
+        lines.push(format!(
+            "Free memory: {} → {} ({})",
+            format_bytes(b),
+            format_bytes(a),
+            signed_bytes(a as i128 - b as i128)
+        ));
+    }
+    let state = |on: bool| if on { "online" } else { "offline" };
+    lines.push(format!(
+        "Internet: {} → {}",
+        state(before.online),
+        state(after.online)
+    ));
+    lines.join("\n")
+}
+
+/// Runs `job` on its own thread, forwarding its messages, and adds a
+/// before/after summary just ahead of the final `Done`. Also guarantees
+/// exactly one `Done`, even if the job crashes (debug builds).
+fn tracked_run<F>(job: F, tx: Sender<TaskMessage>)
+where
+    F: FnOnce(Sender<TaskMessage>) + Send + 'static,
+{
+    let before = snapshot();
+    let (itx, irx) = mpsc::channel();
+    let worker = thread::spawn(move || job(itx));
+    let mut done = false;
+    for msg in irx {
+        match msg {
+            TaskMessage::Done(s) => {
+                let after = snapshot();
+                let _ = tx.send(TaskMessage::Summary(describe_change(&before, &after)));
+                let _ = tx.send(TaskMessage::Done(s));
+                done = true;
+            }
+            other => {
+                let _ = tx.send(other);
+            }
+        }
+    }
+    let crashed = worker.join().is_err();
+    if !done {
+        let msg = if crashed {
+            "The task hit an unexpected error and stopped early. You can try again."
+        } else {
+            "The task ended without a result."
+        };
+        let _ = tx.send(TaskMessage::Done(msg.to_owned()));
+    }
+}
+
 impl PcRescueApp {
-    /// Spawns a fix task on a worker thread. A panic guard guarantees a `Done`
-    /// message even if the job crashes (debug builds), so the UI never locks
-    /// up. Release builds use `panic = "abort"` (release hardening).
+    /// Spawns a task started from the Rescue Tools tab.
     fn start_task<F>(&mut self, job: F)
+    where
+        F: FnOnce(Sender<TaskMessage>) + Send + 'static,
+    {
+        self.start_task_named("Rescue Tools task", job);
+    }
+
+    /// Spawns a fix on a worker thread (see `tracked_run`). Release builds use
+    /// `panic = "abort"`, so a crash there ends the app instead.
+    fn start_task_named<F>(&mut self, name: &str, job: F)
     where
         F: FnOnce(Sender<TaskMessage>) + Send + 'static,
     {
         if self.is_busy {
             return;
         }
+        applog::log(&format!("START: {}", name));
         self.detail_report.clear();
-        self.quarantine_listed = None;
+        self.summary.clear();
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         self.is_busy = true;
-        let tx_panic = tx.clone();
-        thread::spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || job(tx)));
-            if result.is_err() {
-                let _ = tx_panic.send(TaskMessage::Done(
-                    "The task hit an unexpected error and stopped early. You can try again."
-                        .to_owned(),
-                ));
-            }
-        });
+        thread::spawn(move || tracked_run(job, tx));
     }
 }
 
@@ -1021,9 +1021,13 @@ impl eframe::App for PcRescueApp {
             while let Ok(msg) = rx.try_recv() {
                 match msg {
                     TaskMessage::Status(s) => self.status_text = s,
-                    TaskMessage::Report(r) => self.detail_report = r,
-                    TaskMessage::QuarantineListed(list) => {
-                        self.quarantine_listed = if list.is_empty() { None } else { Some(list) };
+                    TaskMessage::Report(r) => {
+                        applog::log(&format!("REPORT:\n{}", r));
+                        self.detail_report = r;
+                    }
+                    TaskMessage::Summary(text) => {
+                        applog::log(&format!("BEFORE/AFTER:\n{}", text));
+                        self.summary = text;
                     }
                     TaskMessage::SavedFile(p) => self.rescue.last_report_path = Some(p),
                     TaskMessage::AdapterList(list) => {
@@ -1039,6 +1043,7 @@ impl eframe::App for PcRescueApp {
                         self.rescue.adapters = list;
                     }
                     TaskMessage::Done(s) => {
+                        applog::log(&format!("DONE: {}", s));
                         self.status_text = s;
                         self.is_busy = false;
                         finished = true;
@@ -1052,16 +1057,23 @@ impl eframe::App for PcRescueApp {
         if self.rx.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
+        self.poll_extras();
+        if self.extras.is_active() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        self.show_pending(ctx);
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading(egui::RichText::new("1-Click PC Rescue").color(NEON_CYAN));
+            i18n::colored(ui, "1-Click PC Rescue", i18n::Kind::Heading, NEON_CYAN);
             ui.horizontal_wrapped(|ui| {
                 for (tab, name) in [
                     (Tab::Fixes, "Fixes"),
+                    (Tab::Startup, "Startup"),
+                    (Tab::Disk, "Disk"),
                     (Tab::RescueTools, "Rescue Tools"),
                     (Tab::Donate, "Donate"),
                 ] {
-                    if ui.selectable_label(self.active_tab == tab, name).clicked() {
+                    if ui.selectable_label(self.active_tab == tab, i18n::show(name)).clicked() {
                         self.active_tab = tab;
                     }
                 }
@@ -1074,12 +1086,15 @@ impl eframe::App for PcRescueApp {
                 .auto_shrink([false, false])
                 .show(ui, |ui| match self.active_tab {
                     Tab::Fixes => self.show_free_fixes(ui),
+                    Tab::Startup => self.show_startup_tab(ui),
+                    Tab::Disk => self.show_disk_tab(ui),
                     Tab::RescueTools => {
                         #[cfg(windows)]
                         self.show_rescue_tab(ui);
                         #[cfg(not(windows))]
                         {
-                            ui.label(
+                            i18n::label(
+                                ui,
                                 "WinFixy is a Windows utility. Build it on/for Windows to use \
                                  the rescue tools.",
                             );
@@ -1095,7 +1110,7 @@ impl eframe::App for PcRescueApp {
                 if self.is_busy {
                     ui.spinner();
                 }
-                ui.label(&self.status_text);
+                i18n::label(ui, &self.status_text);
             });
 
             ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
@@ -1104,72 +1119,36 @@ impl eframe::App for PcRescueApp {
                     if ui.small_button("A−").clicked() {
                         ctx.set_zoom_factor((z - 0.1).max(0.6));
                     }
-                    ui.small(format!("UI {:.0}%", z * 100.0));
+                    i18n::small(ui, &format!("UI {:.0}%", z * 100.0));
                     if ui.small_button("A+").clicked() {
                         ctx.set_zoom_factor((z + 0.1).min(2.5));
                     }
-                    if ui.small_button("Reset").clicked() {
+                    if ui.small_button(i18n::show("Reset")).clicked() {
                         ctx.set_zoom_factor(1.0);
                     }
-                    ui.small("(Ctrl + / Ctrl − also work)");
+                    i18n::small(ui, "(Ctrl + / Ctrl − also work)");
+                    if ui.small_button(i18n::show("Open log")).clicked() {
+                        open_path(&applog::log_dir());
+                    }
+                    let (toggle_label, next) = if i18n::is_rtl() {
+                        ("English".to_string(), i18n::Lang::En)
+                    } else {
+                        (i18n::visual("العربية"), i18n::Lang::Ar)
+                    };
+                    if ui.small_button(toggle_label).clicked() {
+                        i18n::set_lang(next);
+                        i18n::save_pref();
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Title(i18n::tr(
+                            "WinFixy – 1-Click PC Rescue",
+                        )));
+                    }
                 });
-                ui.small(
+                i18n::small(
+                    ui,
                     "Free & open source (MIT) • If WinFixy helped you, consider a donation — see the Donate tab",
                 );
             });
         });
-    }
-}
-
-impl PcRescueApp {
-    fn show_free_fixes(&mut self, ui: &mut egui::Ui) {
-        ui.add_enabled_ui(!self.is_busy, |ui| {
-            if let Some(job) = fix_grid(ui, "fixes_grid", ESSENTIAL_FIXES, true) {
-                self.start_task(job);
-            }
-            ui.add_space(14.0);
-            ui.label(egui::RichText::new("MORE FIXES").small().color(NEON_VIOLET));
-            ui.add_space(2.0);
-            if let Some(job) = fix_grid(ui, "fixes_grid_extra", EXTRA_FIXES, false) {
-                self.start_task(job);
-            }
-
-            ui.add_space(10.0);
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Unstick Frozen Taskbar / Slow PC").clicked() {
-                    self.start_task(task_unstick);
-                }
-                if ui.button("Restore Defender Quarantine").clicked() {
-                    self.start_task(task_quarantine_list);
-                }
-                if self.quarantine_listed.is_some()
-                    && ui.button("Restore ALL listed items").clicked()
-                {
-                    self.start_task(task_quarantine_restore);
-                }
-            });
-        });
-
-        if let Some(list) = &self.quarantine_listed {
-            ui.add_space(8.0);
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label("Defender quarantine contents:");
-                egui::ScrollArea::vertical()
-                    .max_height(180.0)
-                    .show(ui, |ui| {
-                        ui.monospace(list);
-                    });
-            });
-        }
-
-        if !self.detail_report.is_empty() {
-            ui.add_space(8.0);
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(&self.detail_report);
-            });
-        }
     }
 }
 
@@ -1280,10 +1259,12 @@ fn load_window_icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result {
+    applog::init();
+    i18n::load_saved();
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([680.0, 560.0])
         .with_min_inner_size([380.0, 420.0])
-        .with_title("WinFixy – 1-Click PC Rescue");
+        .with_title(i18n::tr("WinFixy – 1-Click PC Rescue"));
     if let Some(icon) = load_window_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }
@@ -1296,6 +1277,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             apply_theme(&cc.egui_ctx);
+            i18n::install_fonts(&cc.egui_ctx);
             Ok(Box::new(PcRescueApp::default()))
         }),
     )
@@ -1329,6 +1311,25 @@ mod tests {
     fn tail_lines_strips_progress_noise() {
         let input = "progress 45%\r\n\r\nline one\r\nline two";
         assert_eq!(tail_lines(input, 2), "line one | line two");
+    }
+
+    #[test]
+    fn before_after_summary_reads_well() {
+        let before = Snapshot {
+            free_disk: Some(40 * 1024 * 1024 * 1024),
+            free_ram: Some(2 * 1024 * 1024 * 1024),
+            online: false,
+        };
+        let after = Snapshot {
+            free_disk: Some(42 * 1024 * 1024 * 1024),
+            free_ram: Some(2 * 1024 * 1024 * 1024),
+            online: true,
+        };
+        let text = describe_change(&before, &after);
+        assert!(text.contains("40.0 GB → 42.0 GB (+2.0 GB)"));
+        assert!(text.contains("(no change)"));
+        assert!(text.contains("Internet: offline → online"));
+        assert_eq!(signed_bytes(-1024), "−1.0 KB");
     }
 
     #[test]
