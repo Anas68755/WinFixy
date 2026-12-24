@@ -6,7 +6,8 @@
 //! (the default) every fix first shows exactly which commands it will run.
 
 use crate::{
-    first_err, open_uri, ps_fix_core, run_ps, task_audio, task_bluetooth, task_clock,
+    cancel_requested, checkpoint_before, first_err, open_uri, ps_fix_core, run_cmd,
+    run_cmd_cancellable, run_ps, tail_lines, task_audio, task_bluetooth, task_clock,
     task_disk_scan, task_icon_cache, task_junk, task_net_reset, task_recycle, task_security,
     task_spooler, task_store, task_system_errors, task_unstick, task_wifi, task_wu_reset,
     PcRescueApp, Tab, TaskMessage, NEON_CYAN, NEON_MAGENTA, NEON_VIOLET, VOID_BTN,
@@ -41,6 +42,10 @@ pub struct FixDef {
     pub essential: bool,
     /// Included in "Run All Fixes".
     pub run_all: bool,
+    /// Offer to create a System Restore point first (system-level changes).
+    pub restore: bool,
+    /// Needs an elevated administrator token.
+    pub admin: bool,
 }
 
 // --------------------------------------------------------------------------
@@ -48,6 +53,22 @@ pub struct FixDef {
 // --------------------------------------------------------------------------
 
 const PS_ASSOC: &str = r##"$map = [ordered]@{ '.exe'='exefile'; '.com'='comfile'; '.bat'='batfile'; '.cmd'='cmdfile'; '.lnk'='lnkfile'; '.msi'='Msi.Package'; '.reg'='regfile' }
+# Back up the keys that are about to change; double-click a .reg file to restore it.
+$bk = Join-Path $env:LOCALAPPDATA 'WinFixy\backups'
+New-Item -ItemType Directory -Path $bk -Force | Out-Null
+$ts = Get-Date -Format 'yyyyMMdd-HHmmss'
+foreach ($ext in $map.Keys) {
+  foreach ($hive in 'HKLM','HKCU') {
+    if (Test-Path -LiteralPath ($hive + ':\Software\Classes\' + $ext)) {
+      & reg.exe export ($hive + '\Software\Classes\' + $ext) (Join-Path $bk ('assoc-' + $hive + '-' + $ext.TrimStart('.') + '-' + $ts + '.reg')) /y | Out-Null
+    }
+  }
+}
+foreach ($cls in 'exefile','batfile','cmdfile','comfile') {
+  if (Test-Path -LiteralPath ('HKLM:\SOFTWARE\Classes\' + $cls)) {
+    & reg.exe export ('HKLM\SOFTWARE\Classes\' + $cls) (Join-Path $bk ('assoc-HKLM-class-' + $cls + '-' + $ts + '.reg')) /y | Out-Null
+  }
+}
 foreach ($ext in $map.Keys) {
   $p = "HKLM:\SOFTWARE\Classes\$ext"
   if (-not (Test-Path -LiteralPath $p)) { New-Item -Path $p -Force | Out-Null }
@@ -69,7 +90,8 @@ fn task_assoc(tx: Sender<TaskMessage>) {
         "Repairing .exe and file associations...",
         PS_ASSOC,
         "Associations for .exe .com .bat .cmd .lnk .msi .reg reset to the Windows defaults. \
-         Sign out and back in if a program still refuses to open.",
+         The old registry keys were saved to %LOCALAPPDATA%\\WinFixy\\backups (double-click a \
+         .reg file there to restore it). Sign out and back in if a program still refuses to open.",
         "Done! File associations repaired.",
         "Could not repair file associations — see report.",
     );
@@ -190,6 +212,206 @@ fn task_net_adapter(tx: Sender<TaskMessage>) {
 }
 
 // --------------------------------------------------------------------------
+// More fixes
+// --------------------------------------------------------------------------
+
+const PS_SEARCH: &str = r##"$svc = 'WSearch'
+Stop-Service -Name $svc -Force -ErrorAction Stop
+try {
+  $db = Join-Path $env:ProgramData 'Microsoft\Search\Data\Applications\Windows\Windows.edb'
+  if (Test-Path -LiteralPath $db) { Remove-Item -LiteralPath $db -Force -ErrorAction Stop }
+}
+finally { Start-Service -Name $svc -ErrorAction SilentlyContinue }
+Write-Output ('SEARCH|' + (Get-Service -Name $svc).Status)"##;
+
+fn task_search(tx: Sender<TaskMessage>) {
+    let s = ps_fix_core(
+        &tx,
+        "Resetting the Windows Search index...",
+        PS_SEARCH,
+        "Windows Search was restarted with a fresh index. It rebuilds in the background, so results may be incomplete for a while.",
+        "Done! Windows Search index reset.",
+        "Windows Search reset failed — see report.",
+    );
+    let _ = tx.send(TaskMessage::Done(s));
+}
+
+const PS_PROXY: &str = r##"netsh winhttp reset proxy | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'netsh winhttp reset proxy failed (run WinFixy as administrator).' }
+$k = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+Set-ItemProperty -Path $k -Name ProxyEnable -Value 0 -Type DWord -Force
+Remove-ItemProperty -Path $k -Name ProxyServer -ErrorAction SilentlyContinue
+Remove-ItemProperty -Path $k -Name AutoConfigURL -ErrorAction SilentlyContinue
+Write-Output 'PROXY|OK'"##;
+
+fn task_proxy(tx: Sender<TaskMessage>) {
+    let s = ps_fix_core(
+        &tx,
+        "Resetting proxy settings...",
+        PS_PROXY,
+        "Proxy settings reset (WinHTTP and this user's Internet Settings). A work or school policy may apply its own proxy again.",
+        "Done! Proxy settings reset.",
+        "Proxy reset failed — see report.",
+    );
+    let _ = tx.send(TaskMessage::Done(s));
+}
+
+/// Runs one program for a simple "reset" fix and turns its exit code into a
+/// report line plus a summary.
+fn simple_cmd_core(
+    tx: &Sender<TaskMessage>,
+    status: &str,
+    program: &str,
+    args: &[&str],
+    ok_note: &str,
+    ok_summary: &str,
+    fail_summary: &str,
+) -> String {
+    let _ = tx.send(TaskMessage::Status(status.into()));
+    let r = run_cmd(program, args);
+    if r.ok {
+        let _ = tx.send(TaskMessage::Report(format!("✔ {}", ok_note)));
+        ok_summary.to_owned()
+    } else {
+        let _ = tx.send(TaskMessage::Report(format!(
+            "⚠ {} {} failed: {}",
+            program,
+            args.join(" "),
+            tail_lines(&r.output, 3)
+        )));
+        fail_summary.to_owned()
+    }
+}
+
+fn task_firewall(tx: Sender<TaskMessage>) {
+    let s = simple_cmd_core(
+        &tx,
+        "Resetting Windows Firewall to its defaults...",
+        "netsh",
+        &["advfirewall", "reset"],
+        "Windows Firewall was reset to the Windows defaults. Apps will ask for permission again when they need network access.",
+        "Done! Windows Firewall reset.",
+        "Firewall reset failed — see report.",
+    );
+    let _ = tx.send(TaskMessage::Done(s));
+}
+
+fn task_power(tx: Sender<TaskMessage>) {
+    let s = simple_cmd_core(
+        &tx,
+        "Restoring the default power plans...",
+        "powercfg",
+        &["-restoredefaultschemes"],
+        "The default power plans were restored.",
+        "Done! Power plans reset.",
+        "Power plan reset failed — see report.",
+    );
+    let _ = tx.send(TaskMessage::Done(s));
+}
+
+const PS_START_MENU: &str = r##"$names = 'Microsoft.Windows.ShellExperienceHost','Microsoft.Windows.StartMenuExperienceHost','MicrosoftWindows.Client.CBS'
+foreach ($name in $names) {
+  foreach ($p in @(Get-AppxPackage -Name $name -AllUsers -ErrorAction SilentlyContinue)) {
+    $m = Join-Path $p.InstallLocation 'AppxManifest.xml'
+    if (-not (Test-Path -LiteralPath $m)) { continue }
+    try {
+      Add-AppxPackage -DisableDevelopmentMode -Register $m -ErrorAction Stop
+      Write-Output ('REREG|' + $name)
+    }
+    catch { Write-Output ('REREGFAIL|' + $name + '|' + $_.Exception.Message) }
+  }
+}
+Stop-Process -Name StartMenuExperienceHost -Force -ErrorAction SilentlyContinue"##;
+
+fn task_start_menu(tx: Sender<TaskMessage>) {
+    let _ = tx.send(TaskMessage::Status(
+        "Re-registering the Start menu and shell...".into(),
+    ));
+    let res = run_ps(PS_START_MENU);
+    let mut notes: Vec<String> = Vec::new();
+    let mut ok = 0usize;
+    for line in res.output.lines() {
+        if let Some(n) = line.strip_prefix("REREG|") {
+            ok += 1;
+            notes.push(format!("✔ Re-registered: {}", n.trim()));
+        } else if let Some(rest) = line.strip_prefix("REREGFAIL|") {
+            let mut it = rest.splitn(2, '|');
+            let name = it.next().unwrap_or("").trim();
+            let msg = it.next().unwrap_or("").trim();
+            notes.push(format!("⚠ Could not re-register {}: {}", name, msg));
+        }
+    }
+    let summary = if !res.ok {
+        notes.push(format!("⚠ {}", first_err(&res)));
+        "Start menu repair failed — see report.".to_owned()
+    } else if ok == 0 {
+        notes.push("⚠ No Start menu packages were found to re-register.".into());
+        "Start menu repair failed — see report.".to_owned()
+    } else {
+        notes.push("ℹ Sign out and back in if the Start menu still does not open.".into());
+        "Done! Start menu re-registered.".to_owned()
+    };
+    let _ = tx.send(TaskMessage::Report(notes.join("\n")));
+    let _ = tx.send(TaskMessage::Done(summary));
+}
+
+const PS_DO_CACHE: &str = r##"Delete-DeliveryOptimizationCache -Force
+Write-Output 'DO|OK'"##;
+
+fn task_do_cache(tx: Sender<TaskMessage>) {
+    let s = ps_fix_core(
+        &tx,
+        "Clearing the Delivery Optimization cache...",
+        PS_DO_CACHE,
+        "The Delivery Optimization cache was cleared.",
+        "Done! Update download cache cleared.",
+        "Could not clear the update download cache — see report.",
+    );
+    let _ = tx.send(TaskMessage::Done(s));
+}
+
+fn task_wmi(tx: Sender<TaskMessage>) {
+    let _ = tx.send(TaskMessage::Status(
+        "Checking and repairing the WMI repository...".into(),
+    ));
+    let r = run_cmd("winmgmt", &["/salvagerepository"]);
+    let summary = if r.ok {
+        let _ = tx.send(TaskMessage::Report(format!("✔ {}", tail_lines(&r.output, 2))));
+        "Done! WMI repository checked.".to_owned()
+    } else {
+        let _ = tx.send(TaskMessage::Report(format!(
+            "⚠ winmgmt /salvagerepository failed: {}",
+            tail_lines(&r.output, 3)
+        )));
+        "WMI repair failed — see report.".to_owned()
+    };
+    let _ = tx.send(TaskMessage::Done(summary));
+}
+
+fn task_component_cleanup(tx: Sender<TaskMessage>) {
+    let _ = tx.send(TaskMessage::Status(
+        "Cleaning the Windows component store (this can take 10-20 mins)...".into(),
+    ));
+    let r = run_cmd_cancellable("dism", &["/Online", "/Cleanup-Image", "/StartComponentCleanup"]);
+    let summary = if cancel_requested() && !r.ok {
+        let _ = tx.send(TaskMessage::Report(
+            "⚠ Cancelled — DISM was stopped before it finished.".into(),
+        ));
+        "Cancelled — nothing was left half-changed by WinFixy.".to_owned()
+    } else if r.ok {
+        let _ = tx.send(TaskMessage::Report("✔ The component store was cleaned.".into()));
+        "Done! Windows component store cleaned.".to_owned()
+    } else {
+        let _ = tx.send(TaskMessage::Report(format!(
+            "⚠ DISM ended with an error ({}).",
+            tail_lines(&r.output, 2)
+        )));
+        "Component store cleanup failed — see report.".to_owned()
+    };
+    let _ = tx.send(TaskMessage::Done(summary));
+}
+
+// --------------------------------------------------------------------------
 // The fix table (single source of truth for the grid, search, preview, Run All)
 // --------------------------------------------------------------------------
 
@@ -203,6 +425,8 @@ pub static FIXES: &[FixDef] = &[
         act: Act::Job(task_wifi),
         essential: true,
         run_all: true,
+        restore: false,
+        admin: true,
     },
     FixDef {
         title: "Free Up Disk Space",
@@ -213,6 +437,8 @@ pub static FIXES: &[FixDef] = &[
         act: Act::Job(task_junk),
         essential: true,
         run_all: true,
+        restore: false,
+        admin: true,
     },
     FixDef {
         title: "Fix Windows Security (0x87E10BC6)",
@@ -223,6 +449,8 @@ pub static FIXES: &[FixDef] = &[
         act: Act::Job(task_security),
         essential: true,
         run_all: true,
+        restore: false,
+        admin: true,
     },
     FixDef {
         title: "Fix System Errors",
@@ -233,6 +461,8 @@ pub static FIXES: &[FixDef] = &[
         act: Act::Job(task_system_errors),
         essential: true,
         run_all: true,
+        restore: true,
+        admin: true,
     },
     FixDef {
         title: "Reset Network Stack",
@@ -243,6 +473,8 @@ pub static FIXES: &[FixDef] = &[
         act: Act::Job(task_net_reset),
         essential: false,
         run_all: false,
+        restore: true,
+        admin: true,
     },
     FixDef {
         title: "Fix Windows Update",
@@ -253,6 +485,8 @@ pub static FIXES: &[FixDef] = &[
         act: Act::Job(task_wu_reset),
         essential: false,
         run_all: false,
+        restore: true,
+        admin: true,
     },
     FixDef {
         title: "Fix Stuck Printer",
@@ -263,6 +497,8 @@ pub static FIXES: &[FixDef] = &[
         act: Act::Job(task_spooler),
         essential: false,
         run_all: false,
+        restore: false,
+        admin: true,
     },
     FixDef {
         title: "Fix Icons & Thumbnails",
@@ -273,6 +509,8 @@ pub static FIXES: &[FixDef] = &[
         act: Act::Job(task_icon_cache),
         essential: false,
         run_all: true,
+        restore: false,
+        admin: false,
     },
     FixDef {
         title: "Fix No Sound",
@@ -283,6 +521,8 @@ pub static FIXES: &[FixDef] = &[
         act: Act::Job(task_audio),
         essential: false,
         run_all: true,
+        restore: false,
+        admin: true,
     },
     FixDef {
         title: "Fix Bluetooth",
@@ -293,6 +533,8 @@ pub static FIXES: &[FixDef] = &[
         act: Act::Job(task_bluetooth),
         essential: false,
         run_all: false,
+        restore: false,
+        admin: true,
     },
     FixDef {
         title: "Fix Wrong Date & Time",
@@ -303,6 +545,8 @@ pub static FIXES: &[FixDef] = &[
         act: Act::Job(task_clock),
         essential: false,
         run_all: true,
+        restore: false,
+        admin: true,
     },
     FixDef {
         title: "Reset Microsoft Store",
@@ -313,6 +557,8 @@ pub static FIXES: &[FixDef] = &[
         act: Act::Job(task_store),
         essential: false,
         run_all: true,
+        restore: false,
+        admin: false,
     },
     FixDef {
         title: "Scan Disk for Errors",
@@ -323,6 +569,8 @@ pub static FIXES: &[FixDef] = &[
         act: Act::Job(task_disk_scan),
         essential: false,
         run_all: true,
+        restore: false,
+        admin: true,
     },
     FixDef {
         title: "Empty Recycle Bin",
@@ -333,6 +581,8 @@ pub static FIXES: &[FixDef] = &[
         act: Act::Job(task_recycle),
         essential: false,
         run_all: false,
+        restore: false,
+        admin: false,
     },
     FixDef {
         title: "Unstick Frozen Taskbar / Slow PC",
@@ -343,16 +593,20 @@ pub static FIXES: &[FixDef] = &[
         act: Act::Job(task_unstick),
         essential: false,
         run_all: true,
+        restore: false,
+        admin: false,
     },
     FixDef {
         title: "Fix Broken .exe & File Associations",
         desc: "Repairs programs that won't open",
-        preview: "• For .exe .com .bat .cmd .lnk .msi .reg: set the system file type back to its Windows default (HKLM\\SOFTWARE\\Classes)\n• Restore the default open command for exe, bat, cmd and com files\n• Remove per-user overrides for those types (HKCU\\Software\\Classes and FileExts\\...\\UserChoice)",
+        preview: "• For .exe .com .bat .cmd .lnk .msi .reg: set the system file type back to its Windows default (HKLM\\SOFTWARE\\Classes)\n• Restore the default open command for exe, bat, cmd and com files\n• Remove per-user overrides for those types (HKCU\\Software\\Classes and FileExts\\...\\UserChoice)\n• First save a backup of the old keys as .reg files in %LOCALAPPDATA%\\WinFixy\\backups",
         warn: "Custom \"open with\" choices for those file types are reset.",
         tags: "exe files associations open with won't open programs not opening lnk shortcut registry",
         act: Act::Job(task_assoc),
         essential: false,
         run_all: true,
+        restore: true,
+        admin: true,
     },
     FixDef {
         title: "Fix Black Screen / Flicker",
@@ -363,6 +617,8 @@ pub static FIXES: &[FixDef] = &[
         act: Act::Job(task_gpu),
         essential: false,
         run_all: false,
+        restore: false,
+        admin: true,
     },
     FixDef {
         title: "Fix Missing Network Adapter",
@@ -373,6 +629,104 @@ pub static FIXES: &[FixDef] = &[
         act: Act::Job(task_net_adapter),
         essential: false,
         run_all: false,
+        restore: false,
+        admin: true,
+    },
+    FixDef {
+        title: "Reset Windows Search",
+        desc: "Rebuilds the search index",
+        preview: "• Stop-Service WSearch\n• Delete the search index database (C:\\ProgramData\\Microsoft\\Search\\Data\\Applications\\Windows\\Windows.edb)\n• Start-Service WSearch (Windows rebuilds the index in the background)",
+        warn: "Search results are incomplete while Windows rebuilds the index, which can take a while and use some CPU and disk.",
+        tags: "search index windows search not finding files start menu search slow indexing",
+        act: Act::Job(task_search),
+        essential: false,
+        run_all: false,
+        restore: false,
+        admin: true,
+    },
+    FixDef {
+        title: "Reset Proxy Settings",
+        desc: "Fixes 'no internet' caused by a stuck proxy",
+        preview: "• netsh winhttp reset proxy\n• Turn off the per-user proxy and remove the saved proxy server and setup-script address (HKCU Internet Settings)",
+        warn: "A proxy you rely on (for example a work or school proxy) must be set up again.",
+        tags: "proxy internet no connection browser can't connect websites not loading vpn leftover",
+        act: Act::Job(task_proxy),
+        essential: false,
+        run_all: false,
+        restore: false,
+        admin: true,
+    },
+    FixDef {
+        title: "Reset Windows Firewall",
+        desc: "Restores the default firewall rules",
+        preview: "• netsh advfirewall reset",
+        warn: "Removes every custom firewall rule, including rules added by games, VPNs and other apps. The Windows defaults are restored.",
+        tags: "firewall blocked network apps connection rules reset defender firewall",
+        act: Act::Job(task_firewall),
+        essential: false,
+        run_all: false,
+        restore: true,
+        admin: true,
+    },
+    FixDef {
+        title: "Reset Power Plans",
+        desc: "Restores the default power plans",
+        preview: "• powercfg -restoredefaultschemes",
+        warn: "Custom power plans are deleted and the default plans are restored.",
+        tags: "power plan battery sleep performance balanced high performance missing",
+        act: Act::Job(task_power),
+        essential: false,
+        run_all: false,
+        restore: false,
+        admin: true,
+    },
+    FixDef {
+        title: "Repair Start Menu",
+        desc: "Re-registers the Start menu and shell",
+        preview: "• Re-register the Start menu and shell experience packages for all users (Get-AppxPackage -AllUsers / Add-AppxPackage -Register)\n• Restart the Start menu process (Windows starts it again automatically)",
+        warn: "The Start menu may flicker or close for a moment.",
+        tags: "start menu not opening search box taskbar critical error windows key shell",
+        act: Act::Job(task_start_menu),
+        essential: false,
+        run_all: false,
+        restore: false,
+        admin: true,
+    },
+    FixDef {
+        title: "Clear Update Download Cache",
+        desc: "Clears the Delivery Optimization cache",
+        preview: "• Delete-DeliveryOptimizationCache -Force",
+        warn: "",
+        tags: "delivery optimization cache disk space updates downloads clear",
+        act: Act::Job(task_do_cache),
+        essential: false,
+        run_all: false,
+        restore: false,
+        admin: true,
+    },
+    FixDef {
+        title: "Repair WMI Repository",
+        desc: "Fixes broken system information queries",
+        preview: "• winmgmt /salvagerepository — checks the WMI repository and rebuilds it only if it is inconsistent",
+        warn: "Some management tools may fail for a moment while the repository is rebuilt.",
+        tags: "wmi repository winmgmt system information errors 0x80041003 management",
+        act: Act::Job(task_wmi),
+        essential: false,
+        run_all: false,
+        restore: true,
+        admin: true,
+    },
+    FixDef {
+        title: "Clean Windows Component Store",
+        desc: "Frees space used by old update files",
+        preview: "• dism /Online /Cleanup-Image /StartComponentCleanup",
+        warn: "Can take 10–20 minutes. Older versions of updated components may be removed right away, so some recent updates may no longer be uninstallable.",
+        tags: "winsxs component store disk space dism cleanup old updates free space",
+        act: Act::Job(task_component_cleanup),
+        essential: false,
+        run_all: false,
+        restore: false,
+        admin: true,
     },
     FixDef {
         title: "Fix Slow Boot",
@@ -383,6 +737,8 @@ pub static FIXES: &[FixDef] = &[
         act: Act::Goto(Tab::Startup),
         essential: false,
         run_all: false,
+        restore: false,
+        admin: false,
     },
     FixDef {
         title: "Find What's Eating Disk Space",
@@ -393,6 +749,8 @@ pub static FIXES: &[FixDef] = &[
         act: Act::Goto(Tab::Disk),
         essential: false,
         run_all: false,
+        restore: false,
+        admin: false,
     },
     FixDef {
         title: "Review Defender Quarantine",
@@ -403,6 +761,8 @@ pub static FIXES: &[FixDef] = &[
         act: Act::Uri("windowsdefender://history"),
         essential: false,
         run_all: false,
+        restore: false,
+        admin: false,
     },
 ];
 
@@ -436,6 +796,10 @@ pub struct Pending {
     action: PendingAction,
     needs_ack: bool,
     ack: bool,
+    /// Offer "create a System Restore point first" (checked by default).
+    offer_restore: bool,
+    restore: bool,
+    admin: bool,
 }
 
 impl Pending {
@@ -447,6 +811,9 @@ impl Pending {
             action: PendingAction::Job(job),
             needs_ack: false,
             ack: false,
+            offer_restore: f.restore,
+            restore: f.restore,
+            admin: f.admin,
         }
     }
 
@@ -469,12 +836,15 @@ impl Pending {
             body,
             warn: "• This can take 20–40 minutes (DISM and SFC are slow).\n\
                    • Your internet disconnects briefly, sound cuts out, and the taskbar/desktop disappear a few times while Explorer restarts.\n\
-                   • There is no cancel button once it starts — don't shut down or put the PC to sleep until it finishes.\n\
+                   • You can press Cancel: DISM, SFC and disk scans stop right away, other fixes finish their current safe step and the rest are skipped. Don't shut down or put the PC to sleep until it finishes.\n\
                    • Save your work and close other programs first."
                 .to_owned(),
             action: PendingAction::RunAll,
             needs_ack: true,
             ack: false,
+            offer_restore: true,
+            restore: true,
+            admin: true,
         }
     }
 }
@@ -493,7 +863,16 @@ pub fn run_all(tx: Sender<TaskMessage>) {
     let n = jobs.len();
     let mut sections: Vec<String> = Vec::new();
     let mut clean = 0usize;
+    let mut started = 0usize;
     for (i, (title, job)) in jobs.into_iter().enumerate() {
+        if cancel_requested() {
+            sections.push(format!(
+                "■ {}\nSkipped — Run All was cancelled before this fix started.",
+                title
+            ));
+            continue;
+        }
+        started += 1;
         let _ = tx.send(TaskMessage::Status(format!("[{}/{}] {}...", i + 1, n, title)));
         let (itx, irx) = mpsc::channel();
         let worker = thread::spawn(move || job(itx));
@@ -515,17 +894,22 @@ pub fn run_all(tx: Sender<TaskMessage>) {
         sections.push(format!("■ {}\n{}\n{}", title, summary, report).trim().to_owned());
     }
     let _ = tx.send(TaskMessage::Report(sections.join("\n\n")));
-    let _ = tx.send(TaskMessage::Done(format!(
-        "Run All finished: {} of {} fixes completed without warnings — see the report below.",
-        clean, n
-    )));
+    let summary = if cancel_requested() {
+        format!("Cancelled — Run All stopped after {} of {} fixes.", started, n)
+    } else {
+        format!(
+            "Run All finished: {} of {} fixes completed without warnings — see the report below.",
+            clean, n
+        )
+    };
+    let _ = tx.send(TaskMessage::Done(summary));
 }
 
 /// Fix summaries are human sentences, so "clean" is a keyword heuristic.
 fn looks_clean(summary: &str) -> bool {
     let s = summary.to_lowercase();
     !summary.is_empty()
-        && !["warning", "could not", "failed", "error", "blocked", "found quarantined"]
+        && !["warning", "could not", "failed", "error", "blocked", "found quarantined", "cancelled"]
             .iter()
             .any(|bad| s.contains(bad))
 }
@@ -597,7 +981,11 @@ impl PcRescueApp {
                     .color(NEON_MAGENTA),
             );
             if ui.add_enabled(!self.is_busy, run_all_btn).clicked() {
-                self.pending = Some(Pending::run_all());
+                if self.is_admin {
+                    self.pending = Some(Pending::run_all());
+                } else {
+                    self.elevate_prompt = true;
+                }
             }
         });
         ui.add_space(6.0);
@@ -681,10 +1069,12 @@ impl PcRescueApp {
     fn activate(&mut self, f: &'static FixDef) {
         match f.act {
             Act::Job(job) => {
-                if self.preview_mode {
+                if f.admin && !self.is_admin {
+                    self.elevate_prompt = true;
+                } else if self.preview_mode {
                     self.pending = Some(Pending::for_fix(f, job));
                 } else {
-                    self.start_task_named(f.title, job);
+                    self.start_job(f.title, f.admin, f.restore, job);
                 }
             }
             Act::Goto(tab) => self.active_tab = tab,
@@ -693,6 +1083,17 @@ impl PcRescueApp {
                 self.status_text = format!("Opened: {}", f.title);
             }
         }
+    }
+
+    /// Starts a fix, optionally taking a System Restore point first.
+    fn start_job(&mut self, title: &str, admin: bool, restore: bool, job: TaskFn) {
+        let name = title.to_owned();
+        self.start_task_named(title, admin, move |tx| {
+            if restore {
+                checkpoint_before(&tx, &name);
+            }
+            job(tx)
+        });
     }
 
     /// The preview / confirmation window (modal-style, centered).
@@ -726,6 +1127,12 @@ impl PcRescueApp {
                         }
                     });
                 ui.add_space(8.0);
+                if p.offer_restore {
+                    ui.checkbox(
+                        &mut p.restore,
+                        crate::i18n::show("Create a System Restore point first (recommended)"),
+                    );
+                }
                 if p.needs_ack {
                     ui.checkbox(&mut p.ack, crate::i18n::show("I understand and have saved my work"));
                 }
@@ -747,8 +1154,18 @@ impl PcRescueApp {
         } else if run {
             if let Some(p) = self.pending.take() {
                 match p.action {
-                    PendingAction::Job(job) => self.start_task_named(&p.title, job),
-                    PendingAction::RunAll => self.start_task_named("Run All Fixes", run_all),
+                    PendingAction::Job(job) => {
+                        self.start_job(&p.title, p.admin, p.restore, job)
+                    }
+                    PendingAction::RunAll => {
+                        let restore = p.restore;
+                        self.start_task_named("Run All Fixes", true, move |tx| {
+                            if restore {
+                                checkpoint_before(&tx, "Run All Fixes");
+                            }
+                            run_all(tx)
+                        });
+                    }
                 }
             }
         }
@@ -768,9 +1185,10 @@ mod tests {
             let mut texts = vec![f.title, f.desc];
             texts.extend(f.preview.lines());
             texts.extend(f.warn.lines());
-            const CMDS: [&str; 10] = [
+            const CMDS: [&str; 13] = [
                 "ipconfig", "dism", "sfc", "netsh", "Stop-Service", "Start-Service",
-                "Restart-Service", "w32tm", "Clear-RecycleBin", "taskkill",
+                "Restart-Service", "w32tm", "Clear-RecycleBin", "taskkill", "powercfg",
+                "winmgmt", "Delete-DeliveryOptimizationCache",
             ];
             let is_cmd = |t: &str| {
                 t.strip_prefix("• ")
@@ -785,6 +1203,19 @@ mod tests {
         }
         crate::i18n::set_lang(crate::i18n::Lang::En);
         assert!(missing.is_empty(), "untranslated: {:#?}", missing);
+    }
+
+    #[test]
+    fn restore_points_only_for_admin_fixes_and_admin_flags_are_sane() {
+        for f in FIXES {
+            if f.restore {
+                assert!(f.admin, "{} offers a restore point but is not admin", f.title);
+            }
+            if !matches!(f.act, Act::Job(_)) {
+                assert!(!f.admin && !f.restore, "{} is not a job", f.title);
+            }
+        }
+        assert!(FIXES.len() >= 29);
     }
 
     #[test]

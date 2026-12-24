@@ -62,9 +62,31 @@ fn pref_file() -> std::path::PathBuf {
 
 /// Restores the language chosen last time (English if none was saved).
 pub fn load_saved() {
-    if let Ok(s) = std::fs::read_to_string(pref_file()) {
-        set_lang(if s.trim() == "ar" { Lang::Ar } else { Lang::En });
+    match std::fs::read_to_string(pref_file()) {
+        Ok(s) => set_lang(if s.trim() == "ar" { Lang::Ar } else { Lang::En }),
+        // First run: follow the Windows display language.
+        Err(_) => {
+            if system_ui_is_arabic() {
+                set_lang(Lang::Ar);
+            }
+        }
     }
+}
+
+/// True when the Windows display language is Arabic (primary language id 0x01).
+#[cfg(windows)]
+fn system_ui_is_arabic() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+    }
+    // SAFETY: takes no arguments and touches no memory; a plain Win32 query.
+    (unsafe { GetUserDefaultUILanguage() } & 0x3FF) == 0x01
+}
+
+#[cfg(not(windows))]
+fn system_ui_is_arabic() -> bool {
+    false
 }
 
 pub fn save_pref() {

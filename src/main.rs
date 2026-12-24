@@ -11,6 +11,7 @@ use eframe::egui;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -47,16 +48,57 @@ struct CmdResult {
 
 fn run_cmd(program: &str, args: &[&str]) -> CmdResult {
     let shown = format!("> {} {}", program, args.join(" "));
-    run_cmd_shown(program, args, &shown)
+    run_cmd_opts(program, args, &shown, false)
+}
+
+/// Like `run_cmd`, but the Cancel button can stop it: the whole process tree
+/// is killed. Only used for long, self-contained tools (DISM, SFC, chkdsk)
+/// that are safe to interrupt. Scripts that stop and restart services are
+/// never killed mid-way, so a cancel cannot leave Windows half-changed.
+fn run_cmd_cancellable(program: &str, args: &[&str]) -> CmdResult {
+    let shown = format!("> {} {}", program, args.join(" "));
+    run_cmd_opts(program, args, &shown, true)
+}
+
+// --- Cancel support --------------------------------------------------------
+
+static CANCEL: AtomicBool = AtomicBool::new(false);
+
+fn cancel_requested() -> bool {
+    CANCEL.load(Ordering::SeqCst)
+}
+
+fn request_cancel() {
+    CANCEL.store(true, Ordering::SeqCst);
+}
+
+fn reset_cancel() {
+    CANCEL.store(false, Ordering::SeqCst);
+}
+
+/// Kills a process and everything it started (`taskkill /T`).
+fn kill_tree(child: &mut std::process::Child) {
+    let mut cmd = Command::new("taskkill");
+    cmd.args(["/PID", &child.id().to_string(), "/T", "/F"]);
+    apply_no_window(&mut cmd);
+    let _ = cmd.output();
+    let _ = child.kill();
 }
 
 /// Runs a program, mirroring the command line and its output (live, line by
 /// line) into the terminal preview panel. The returned output is the same
 /// stdout + stderr text as before.
-fn run_cmd_shown(program: &str, args: &[&str], shown: &str) -> CmdResult {
+fn run_cmd_opts(program: &str, args: &[&str], shown: &str, cancellable: bool) -> CmdResult {
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;
 
+    if cancellable && cancel_requested() {
+        terminal::push(terminal::Kind::Info, "[skipped: cancelled]");
+        return CmdResult {
+            ok: false,
+            output: "Cancelled by user.".to_owned(),
+        };
+    }
     terminal::push(terminal::Kind::Cmd, shown);
     let mut cmd = Command::new(program);
     cmd.args(args)
@@ -95,9 +137,30 @@ fn run_cmd_shown(program: &str, args: &[&str], shown: &str) -> CmdResult {
     }
     let out_h = child.stdout.take().map(|r| pump(r, terminal::Kind::Out));
     let err_h = child.stderr.take().map(|r| pump(r, terminal::Kind::Err));
-    let status = child.wait();
+    let mut cancelled = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Ok(st),
+            Ok(None) => {
+                if cancellable && cancel_requested() {
+                    cancelled = true;
+                    kill_tree(&mut child);
+                    break child.wait();
+                }
+                thread::sleep(Duration::from_millis(150));
+            }
+            Err(e) => break Err(e),
+        }
+    };
     let stdout = out_h.and_then(|h| h.join().ok()).unwrap_or_default();
     let stderr = err_h.and_then(|h| h.join().ok()).unwrap_or_default();
+    if cancelled {
+        terminal::push(terminal::Kind::Info, "[cancelled by user]");
+        return CmdResult {
+            ok: false,
+            output: "Cancelled by user.".to_owned(),
+        };
+    }
     match status {
         Ok(st) => {
             terminal::push(
@@ -122,6 +185,57 @@ fn run_cmd_shown(program: &str, args: &[&str], shown: &str) -> CmdResult {
     }
 }
 
+// --- Administrator rights ----------------------------------------------------
+
+/// True when this process runs with an elevated administrator token.
+#[cfg(windows)]
+fn is_admin() -> bool {
+    #[link(name = "shell32")]
+    extern "system" {
+        fn IsUserAnAdmin() -> i32;
+    }
+    // SAFETY: takes no arguments and touches no memory; a plain Win32 query.
+    unsafe { IsUserAnAdmin() != 0 }
+}
+
+#[cfg(not(windows))]
+fn is_admin() -> bool {
+    true
+}
+
+/// 0 = idle, 1 = waiting for the Windows (UAC) prompt, 2 = elevated copy
+/// started (this one should exit), 3 = declined or failed.
+static ELEVATE_STATE: AtomicU8 = AtomicU8::new(0);
+
+fn ps_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// Starts a second, elevated copy of WinFixy through the normal Windows UAC
+/// prompt (`Start-Process -Verb RunAs`). Runs on a helper thread because the
+/// call waits for the user to answer the prompt.
+fn begin_restart_as_admin() {
+    if ELEVATE_STATE.swap(1, Ordering::SeqCst) == 1 {
+        return;
+    }
+    thread::spawn(|| {
+        let ok = match std::env::current_exe() {
+            Ok(exe) => {
+                let script = format!(
+                    "Start-Process -FilePath {} -Verb RunAs -ErrorAction Stop",
+                    ps_quote(&exe.to_string_lossy())
+                );
+                let mut cmd = Command::new("powershell");
+                cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+                apply_no_window(&mut cmd);
+                cmd.status().map(|s| s.success()).unwrap_or(false)
+            }
+            Err(_) => false,
+        };
+        ELEVATE_STATE.store(if ok { 2 } else { 3 }, Ordering::SeqCst);
+    });
+}
+
 /// Runs a PowerShell snippet inside try/catch so cmdlet errors become
 /// exit code 1 plus a `ERROR|<hresult>|<message>` line on stdout. The HResult
 /// is locale-independent, so Tamper Protection (0x80070005) is detectable on
@@ -132,7 +246,7 @@ fn run_ps(script: &str) -> CmdResult {
         script
     );
     let shown = format!("PS> {}", script.trim());
-    run_cmd_shown(
+    run_cmd_opts(
         "powershell",
         &[
             "-NoProfile",
@@ -141,6 +255,7 @@ fn run_ps(script: &str) -> CmdResult {
             wrapped.as_str(),
         ],
         &shown,
+        false,
     )
 }
 
@@ -277,6 +392,10 @@ struct PcRescueApp {
     donate_qr: Option<egui::TextureHandle>,
     /// Terminal preview side panel.
     show_terminal: bool,
+    /// Running with an elevated administrator token?
+    is_admin: bool,
+    /// Show the "restart as administrator" dialog.
+    elevate_prompt: bool,
 }
 
 // --------------------------------------------------------------------------
@@ -409,7 +528,12 @@ fn system_errors_core(tx: &Sender<TaskMessage>) -> String {
     let _ = tx.send(TaskMessage::Status(
         "Running DISM health restore (this can take 10-20 mins)...".into(),
     ));
-    let dism = run_cmd("dism", &["/Online", "/Cleanup-Image", "/RestoreHealth"]);
+    let dism = run_cmd_cancellable("dism", &["/Online", "/Cleanup-Image", "/RestoreHealth"]);
+    if cancel_requested() && !dism.ok {
+        notes.push("⚠ Cancelled — DISM was stopped before it finished.".into());
+        let _ = tx.send(TaskMessage::Report(notes.join("\n")));
+        return "Cancelled — nothing was left half-changed by WinFixy.".to_owned();
+    }
     if dism.ok {
         notes.push("✔ DISM component store repaired (exit code 0).".into());
     } else {
@@ -422,7 +546,12 @@ fn system_errors_core(tx: &Sender<TaskMessage>) -> String {
     let _ = tx.send(TaskMessage::Status(
         "Running System File Checker (sfc /scannow)...".into(),
     ));
-    let sfc = run_cmd("sfc", &["/scannow"]);
+    let sfc = run_cmd_cancellable("sfc", &["/scannow"]);
+    if cancel_requested() && !sfc.ok {
+        notes.push("⚠ Cancelled — SFC was stopped before it finished.".into());
+        let _ = tx.send(TaskMessage::Report(notes.join("\n")));
+        return "Cancelled — nothing was left half-changed by WinFixy.".to_owned();
+    }
     let sfc_lower = sfc.output.to_lowercase();
     if sfc.ok && sfc_lower.contains("did not find any integrity violations") {
         notes.push("✔ SFC: no integrity violations found.".into());
@@ -478,9 +607,22 @@ fn unstick_core(tx: &Sender<TaskMessage>) -> String {
     } else {
         notes.push("ℹ explorer.exe was not running — starting it.".into());
     }
-    thread::sleep(Duration::from_millis(800));
-    let _ = Command::new("explorer.exe").spawn();
-    thread::sleep(Duration::from_secs(1));
+    // Windows restarts the shell by itself within a second or two. Only start
+    // it manually if that does not happen (a second copy started from an
+    // elevated WinFixy would open a stray folder window and run elevated).
+    let mut waited = 0;
+    while waited < 12 && !run_cmd("tasklist", &["/FI", "IMAGENAME eq explorer.exe", "/NH"])
+        .output
+        .to_lowercase()
+        .contains("explorer.exe")
+    {
+        thread::sleep(Duration::from_millis(500));
+        waited += 1;
+    }
+    if waited >= 12 {
+        let _ = Command::new("explorer.exe").spawn();
+        thread::sleep(Duration::from_secs(1));
+    }
     let check = run_ps(
         "if (Get-Process -Name explorer -ErrorAction SilentlyContinue) { Write-Output 'RUNNING' } else { exit 1 }",
     );
@@ -623,11 +765,14 @@ Start-Service -Name Spooler -ErrorAction Stop
 Write-Output ('SPOOL|' + (Get-Service -Name Spooler).Status)"#;
 
 const PS_ICON_CACHE: &str = r#"Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 600
+Wait-Process -Name explorer -Timeout 5 -ErrorAction SilentlyContinue
 Remove-Item "$env:LOCALAPPDATA\IconCache.db" -Force -ErrorAction SilentlyContinue
 Remove-Item "$env:LOCALAPPDATA\Microsoft\Windows\Explorer\iconcache*" -Force -ErrorAction SilentlyContinue
 Remove-Item "$env:LOCALAPPDATA\Microsoft\Windows\Explorer\thumbcache*" -Force -ErrorAction SilentlyContinue
-Start-Process explorer.exe
+# Windows restarts the shell by itself; only start it if that does not happen.
+$t = 0
+while (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue) -and $t -lt 12) { Start-Sleep -Milliseconds 500; $t++ }
+if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
 Write-Output 'ICON|OK'"#;
 
 /// Shared shape for single-script fixes: run it, report one line, return the summary.
@@ -820,7 +965,11 @@ fn disk_scan_core(tx: &Sender<TaskMessage>) -> String {
     let _ = tx.send(TaskMessage::Status(
         "Scanning drive C: for errors (read-only, can take a few minutes)...".into(),
     ));
-    let r = run_cmd("chkdsk", &["C:", "/scan"]);
+    let r = run_cmd_cancellable("chkdsk", &["C:", "/scan"]);
+    if cancel_requested() && !r.ok {
+        let _ = tx.send(TaskMessage::Report("⚠ Cancelled — the scan was stopped.".into()));
+        return "Cancelled — the disk scan was stopped.".to_owned();
+    }
     let tail = tail_lines(&r.output, 4);
     if r.ok {
         let _ = tx.send(TaskMessage::Report(format!("✔ No disk errors found. {}", tail)));
@@ -921,6 +1070,8 @@ impl Default for PcRescueApp {
             rescue: rescue::RescueState::load(),
             donate_qr: None,
             show_terminal: false,
+            is_admin: is_admin(),
+            elevate_prompt: false,
         }
     }
 }
@@ -1009,6 +1160,44 @@ fn describe_change(before: &Snapshot, after: &Snapshot) -> String {
 /// Runs `job` on its own thread, forwarding its messages, and adds a
 /// before/after summary just ahead of the final `Done`. Also guarantees
 /// exactly one `Done`, even if the job crashes (debug builds).
+const PS_CHECKPOINT: &str = r#"$before = @(Get-ComputerRestorePoint -ErrorAction SilentlyContinue).Count
+$k = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore'
+$old = (Get-ItemProperty -Path $k -Name SystemRestorePointCreationFrequency -ErrorAction SilentlyContinue).SystemRestorePointCreationFrequency
+# Windows normally allows one restore point per 24 hours; lift that limit just for this call.
+Set-ItemProperty -Path $k -Name SystemRestorePointCreationFrequency -Value 0 -Type DWord -Force
+try { Checkpoint-Computer -Description __DESC__ -RestorePointType MODIFY_SETTINGS -ErrorAction SilentlyContinue }
+finally {
+  if ($null -ne $old) { Set-ItemProperty -Path $k -Name SystemRestorePointCreationFrequency -Value $old -Type DWord -Force }
+  else { Remove-ItemProperty -Path $k -Name SystemRestorePointCreationFrequency -ErrorAction SilentlyContinue }
+}
+$after = @(Get-ComputerRestorePoint -ErrorAction SilentlyContinue).Count
+Write-Output ('POINTS|' + $before + '|' + $after)"#;
+
+/// Creates a System Restore point named "WinFixy: <what>" before a risky fix.
+/// A failure only produces a warning — the fix itself still runs.
+fn checkpoint_before(tx: &Sender<TaskMessage>, what: &str) {
+    let _ = tx.send(TaskMessage::Status(
+        "Creating a System Restore point first (up to a minute)...".into(),
+    ));
+    let script = PS_CHECKPOINT.replace("__DESC__", &ps_quote(&format!("WinFixy: {}", what)));
+    let res = run_ps(&script);
+    let (mut before, mut after) = (-1i64, -1i64);
+    for line in res.output.lines() {
+        if let Some(rest) = line.strip_prefix("POINTS|") {
+            let mut it = rest.split('|');
+            before = it.next().unwrap_or("").trim().parse().unwrap_or(-1);
+            after = it.next().unwrap_or("").trim().parse().unwrap_or(-1);
+        }
+    }
+    let note = if after > before && before >= 0 {
+        format!("✔ Restore point created: WinFixy: {}", what)
+    } else {
+        "⚠ Could not create a restore point (System Restore may be turned off) — continuing without it."
+            .to_owned()
+    };
+    let _ = tx.send(TaskMessage::Report(note));
+}
+
 fn tracked_run<F>(job: F, tx: Sender<TaskMessage>)
 where
     F: FnOnce(Sender<TaskMessage>) + Send + 'static,
@@ -1042,23 +1231,97 @@ where
 }
 
 impl PcRescueApp {
+    /// "Restart as administrator" dialog and the follow-up once the user has
+    /// answered the Windows permission (UAC) prompt.
+    fn show_elevate_dialog(&mut self, ctx: &egui::Context) {
+        match ELEVATE_STATE.load(Ordering::SeqCst) {
+            2 => {
+                applog::log("Restarting as administrator");
+                std::process::exit(0);
+            }
+            3 => {
+                ELEVATE_STATE.store(0, Ordering::SeqCst);
+                self.elevate_prompt = false;
+                self.status_text =
+                    "Administrator restart was cancelled or failed — WinFixy keeps running as it is."
+                        .to_owned();
+            }
+            1 => ctx.request_repaint_after(Duration::from_millis(200)),
+            _ => {}
+        }
+        if !self.elevate_prompt {
+            return;
+        }
+        let waiting = ELEVATE_STATE.load(Ordering::SeqCst) == 1;
+        let mut close = false;
+        let max_w = (ctx.screen_rect().width() - 40.0).clamp(260.0, 460.0);
+        egui::Window::new(
+            egui::RichText::new(i18n::show("Administrator rights needed"))
+                .strong()
+                .color(NEON_CYAN),
+        )
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .collapsible(false)
+        .resizable(false)
+        .max_width(max_w)
+        .show(ctx, |ui| {
+            ui.set_max_width(max_w);
+            i18n::label(
+                ui,
+                "This fix changes system settings, so Windows must give WinFixy permission first. WinFixy will close and reopen with the standard Windows permission (UAC) prompt.",
+            );
+            ui.add_space(8.0);
+            if waiting {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    i18n::label(ui, "Waiting for the Windows permission prompt...");
+                });
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        !waiting,
+                        egui::Button::new(i18n::show("Restart as administrator")),
+                    )
+                    .clicked()
+                {
+                    begin_restart_as_admin();
+                }
+                if ui
+                    .add_enabled(!waiting, egui::Button::new(i18n::show("Not now")))
+                    .clicked()
+                {
+                    close = true;
+                }
+            });
+        });
+        if close {
+            self.elevate_prompt = false;
+        }
+    }
+
     /// Spawns a task started from the Rescue Tools tab.
-    fn start_task<F>(&mut self, job: F)
+    fn start_task<F>(&mut self, needs_admin: bool, job: F)
     where
         F: FnOnce(Sender<TaskMessage>) + Send + 'static,
     {
-        self.start_task_named("Rescue Tools task", job);
+        self.start_task_named("Rescue Tools task", needs_admin, job);
     }
 
     /// Spawns a fix on a worker thread (see `tracked_run`). Release builds use
     /// `panic = "abort"`, so a crash there ends the app instead.
-    fn start_task_named<F>(&mut self, name: &str, job: F)
+    fn start_task_named<F>(&mut self, name: &str, needs_admin: bool, job: F)
     where
         F: FnOnce(Sender<TaskMessage>) + Send + 'static,
     {
         if self.is_busy {
             return;
         }
+        if needs_admin && !self.is_admin {
+            self.elevate_prompt = true;
+            return;
+        }
+        reset_cancel();
         applog::log(&format!("START: {}", name));
         self.show_terminal = true;
         terminal::push(terminal::Kind::Info, &format!("── {} ──", name));
@@ -1107,7 +1370,11 @@ impl eframe::App for PcRescueApp {
                     }
                     TaskMessage::Done(s) => {
                         applog::log(&format!("DONE: {}", s));
-                        self.status_text = s;
+                        self.status_text = if cancel_requested() && !s.starts_with("Cancelled") {
+                            "Cancelled — the task was stopped before it finished.".to_owned()
+                        } else {
+                            s
+                        };
                         self.is_busy = false;
                         finished = true;
                     }
@@ -1125,6 +1392,7 @@ impl eframe::App for PcRescueApp {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         self.show_pending(ctx);
+        self.show_elevate_dialog(ctx);
 
         if self.show_terminal {
             let screen_w = ctx.screen_rect().width();
@@ -1147,7 +1415,47 @@ impl eframe::App for PcRescueApp {
         }
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            i18n::colored(ui, "1-Click PC Rescue", i18n::Kind::Heading, NEON_CYAN);
+            ui.horizontal(|ui| {
+                i18n::colored(ui, "1-Click PC Rescue", i18n::Kind::Heading, NEON_CYAN);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Right-to-left layout: the last widget added appears leftmost.
+                    for (lang, label) in [
+                        (i18n::Lang::Ar, i18n::visual("العربية")),
+                        (i18n::Lang::En, "English".to_owned()),
+                    ] {
+                        let selected = i18n::lang() == lang;
+                        let text = egui::RichText::new(label)
+                            .strong()
+                            .color(if selected { NEON_CYAN } else { egui::Color32::GRAY });
+                        if ui.selectable_label(selected, text).clicked() && !selected {
+                            i18n::set_lang(lang);
+                            i18n::save_pref();
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Title(i18n::tr(
+                                "WinFixy – 1-Click PC Rescue",
+                            )));
+                        }
+                    }
+                });
+            });
+            if !self.is_admin {
+                egui::Frame::none()
+                    .fill(VOID_BTN)
+                    .stroke(egui::Stroke::new(1.0_f32, NEON_MAGENTA))
+                    .rounding(6.0)
+                    .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        i18n::colored(
+                            ui,
+                            "Not running as administrator — most fixes need it. Look-only features still work.",
+                            i18n::Kind::Small,
+                            NEON_MAGENTA,
+                        );
+                        if ui.small_button(i18n::show("Restart as administrator")).clicked() {
+                            self.elevate_prompt = true;
+                        }
+                    });
+            }
             ui.horizontal_wrapped(|ui| {
                 for (tab, name) in [
                     (Tab::Fixes, "Fixes"),
@@ -1192,6 +1500,18 @@ impl eframe::App for PcRescueApp {
             ui.horizontal(|ui| {
                 if self.is_busy {
                     ui.spinner();
+                    let asked = cancel_requested();
+                    if ui
+                        .add_enabled(!asked, egui::Button::new(i18n::show("■ Cancel")))
+                        .on_hover_text(i18n::show(
+                            "Stops DISM, SFC and disk scans right away. Other steps finish their current safe step first.",
+                        ))
+                        .clicked()
+                    {
+                        request_cancel();
+                        self.status_text =
+                            "Cancelling — finishing the current safe step...".to_owned();
+                    }
                 }
                 i18n::label(ui, &self.status_text);
             });
@@ -1215,18 +1535,6 @@ impl eframe::App for PcRescueApp {
                     }
                     if ui.small_button(i18n::show("Terminal")).clicked() {
                         self.show_terminal = !self.show_terminal;
-                    }
-                    let (toggle_label, next) = if i18n::is_rtl() {
-                        ("English".to_string(), i18n::Lang::En)
-                    } else {
-                        (i18n::visual("العربية"), i18n::Lang::Ar)
-                    };
-                    if ui.small_button(toggle_label).clicked() {
-                        i18n::set_lang(next);
-                        i18n::save_pref();
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Title(i18n::tr(
-                            "WinFixy – 1-Click PC Rescue",
-                        )));
                     }
                 });
                 i18n::small(
@@ -1376,6 +1684,35 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn cancel_stops_a_long_command_quickly() {
+        reset_cancel();
+        let t = thread::spawn(|| {
+            thread::sleep(Duration::from_millis(400));
+            request_cancel();
+        });
+        let started = Instant::now();
+        let r = run_cmd_cancellable("sleep", &["30"]);
+        t.join().unwrap();
+        let took = started.elapsed();
+        reset_cancel();
+        assert!(!r.ok);
+        assert!(r.output.contains("Cancelled"));
+        assert!(took < Duration::from_secs(5), "took {took:?}");
+    }
+
+    #[test]
+    fn ps_quote_doubles_single_quotes() {
+        assert_eq!(ps_quote("C:\\Users\\O'Neil\\winfixy.exe"), "'C:\\Users\\O''Neil\\winfixy.exe'");
+    }
+
+    #[test]
+    fn checkpoint_script_has_one_description_slot() {
+        assert_eq!(PS_CHECKPOINT.matches("__DESC__").count(), 1);
+        assert!(PS_CHECKPOINT.contains("SystemRestorePointCreationFrequency"));
+    }
 
     #[test]
     fn format_bytes_scales() {

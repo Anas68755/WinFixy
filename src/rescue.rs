@@ -428,16 +428,20 @@ if ($ad) {
                 )
                 .clicked()
                 {
-                    self.start_task(task_full);
+                    self.start_task(true, task_full);
                 }
 
                 ui.add_space(10.0);
                 ui.horizontal_wrapped(|ui| {
                     if ui.button(crate::i18n::show("Create System Restore Point")).clicked() {
-                        self.start_task(task_restore_point);
+                        self.start_task(true, task_restore_point);
+                    }
+                    if ui.button(crate::i18n::show("Open System Restore")).clicked() {
+                        // The built-in wizard that rolls Windows back to a restore point.
+                        let _ = Command::new("rstrui.exe").spawn();
                     }
                     if ui.button(crate::i18n::show("Export PC Health Report (.txt)")).clicked() {
-                        self.start_task(task_health_report);
+                        self.start_task(false, task_health_report);
                     }
                     if let Some(p) = self.rescue.last_report_path.clone() {
                         if ui.button(crate::i18n::show("Show in Explorer")).clicked() {
@@ -472,7 +476,7 @@ if ($ad) {
                             }
                         });
                     if ui.button(crate::i18n::show("Refresh")).clicked() {
-                        self.start_task(task_dns_refresh);
+                        self.start_task(false, task_dns_refresh);
                     }
                 });
 
@@ -523,7 +527,7 @@ if ($ad) {
                         let sec = p.secondary.clone();
                         let name = ad.name.clone();
                         let idx = ad.if_index;
-                        self.start_task(move |tx| {
+                        self.start_task(true, move |tx| {
                             task_dns_apply(tx, idx, &name, &prim, &sec);
                         });
                     }
@@ -599,7 +603,7 @@ if ($ad) {
                                 let sec = p.secondary;
                                 let name = ad.name;
                                 let idx = ad.if_index;
-                                self.start_task(move |tx| {
+                                self.start_task(true, move |tx| {
                                     task_dns_apply(tx, idx, &name, &prim, &sec);
                                 });
                             }
@@ -618,7 +622,7 @@ if ($ad) {
                         };
                         let name = ad.name;
                         let idx = ad.if_index;
-                        self.start_task(move |tx| {
+                        self.start_task(true, move |tx| {
                             task_dns_reset(tx, idx, &name);
                         });
                     }

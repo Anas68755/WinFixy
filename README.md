@@ -34,8 +34,10 @@ commands, registry tweaks and forum threads. WinFixy puts the proven ones behind
 - **Search** across all fixes: type `sound`, `slow`, `printer`, `black screen`.
 - **Honest results.** Success and failure come from real exit codes and service states, not wishful thinking.
 - **Light and portable.** One small `.exe`. Nothing is installed, no background service.
+- **Live terminal panel.** A side panel shows every command WinFixy runs and what it prints, as it happens.
+- **Safe by design.** A **Cancel** button stops long scans right away, and risky fixes can create a System Restore point first.
 - **Scales with your screen.** Responsive layout, Windows display scaling, and built-in UI zoom.
-- **English and Arabic.** Switch the whole app (including right-to-left Arabic text) with the language button in the footer. Your choice is remembered.
+- **English and Arabic.** Switch the whole app (including right-to-left Arabic text) with the language buttons at the top right. WinFixy follows your Windows language on first run and remembers your choice.
 
 ## 🔧 What it fixes
 
@@ -58,6 +60,13 @@ commands, registry tweaks and forum threads. WinFixy puts the proven ones behind
 | Microsoft Store acting up | Resets the Store cache |
 | Disk full | Cleans temp files, empties the Recycle Bin, and shows what's using the space |
 | Disk errors | Read-only `chkdsk` scan |
+| Search can't find files | Rebuilds the Windows Search index |
+| Websites won't load (stuck proxy) | Resets WinHTTP and per-user proxy settings |
+| Apps blocked by the firewall | Resets Windows Firewall to its defaults (removes custom rules) |
+| Missing or odd power plans | Restores the default power plans |
+| Start menu won't open | Re-registers the Start menu and shell packages |
+| System information (WMI) errors | Checks and, if needed, rebuilds the WMI repository |
+| Disk space used by old updates | Clears the Delivery Optimization cache; cleans the component store (DISM) |
 
 ### Beyond one-click fixes
 
@@ -103,7 +112,7 @@ Each release links its own report in the release notes.
 ## 🚀 Quick start
 
 1. Download `winfixy.exe` from the [latest release](../../releases/latest).
-2. Double-click it and accept the Windows admin prompt (UAC).
+2. Double-click it. Fixes that change system settings ask for administrator rights (UAC) only when you use them — or press **Restart as administrator** at the top.
 3. Pick a fix — or press **Run All Fixes**.
 
 **Requirements:** Windows 10 or 11. Nothing to install.
@@ -111,12 +120,16 @@ Each release links its own report in the release notes.
 ## ❓ FAQ
 
 **Why does it ask for administrator rights?**
-Restarting services, repairing system files and resetting the network stack all require
-them. The app declares this in its manifest so Windows asks once, up front.
+Only the fixes that change system settings need them (restarting services, repairing system files,
+resetting the network stack). WinFixy starts as a normal user, and shows a banner and a
+**Restart as administrator** button; Windows then asks for permission through the standard UAC prompt.
+Look-only features (disk scan, startup list) work without it.
 
 **Windows SmartScreen shows a warning.**
-Builds aren't code-signed yet, and SmartScreen warns about any new, unsigned program.
-Verify the checksum and attestation above, then choose *More info → Run anyway*.
+Release builds are code-signed when the maintainer has configured a signing certificate — the
+release notes say whether a build is signed. SmartScreen can still warn about a new program until
+it has built up reputation. Verify the checksum and attestation above, then choose
+*More info → Run anyway*.
 
 **Why does my antivirus mention PowerShell?**
 Several fixes run built-in Windows tools (PowerShell, DISM, SFC, netsh). They run hidden so no
