@@ -22,6 +22,7 @@ mod fixes;
 mod i18n;
 mod i18n_ar;
 mod rescue;
+mod terminal;
 
 // --------------------------------------------------------------------------
 // Process / PowerShell plumbing
@@ -45,24 +46,79 @@ struct CmdResult {
 }
 
 fn run_cmd(program: &str, args: &[&str]) -> CmdResult {
+    let shown = format!("> {} {}", program, args.join(" "));
+    run_cmd_shown(program, args, &shown)
+}
+
+/// Runs a program, mirroring the command line and its output (live, line by
+/// line) into the terminal preview panel. The returned output is the same
+/// stdout + stderr text as before.
+fn run_cmd_shown(program: &str, args: &[&str], shown: &str) -> CmdResult {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
+    terminal::push(terminal::Kind::Cmd, shown);
     let mut cmd = Command::new(program);
-    cmd.args(args);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     apply_no_window(&mut cmd);
-    match cmd.output() {
-        Ok(out) => CmdResult {
-            ok: out.status.success(),
-            output: format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            )
-            .trim()
-            .to_owned(),
-        },
-        Err(e) => CmdResult {
-            ok: false,
-            output: format!("Error: {}", e),
-        },
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            terminal::push(terminal::Kind::Err, &format!("Error: {}", e));
+            return CmdResult {
+                ok: false,
+                output: format!("Error: {}", e),
+            };
+        }
+    };
+    fn pump<R: std::io::Read + Send + 'static>(
+        r: R,
+        kind: terminal::Kind,
+    ) -> thread::JoinHandle<String> {
+        thread::spawn(move || {
+            let mut reader = BufReader::new(r);
+            let (mut all, mut chunk) = (String::new(), Vec::new());
+            while let Ok(n) = reader.read_until(b'\n', &mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                let line = String::from_utf8_lossy(&chunk).into_owned();
+                terminal::push(kind, &line);
+                all.push_str(&line);
+                chunk.clear();
+            }
+            all
+        })
+    }
+    let out_h = child.stdout.take().map(|r| pump(r, terminal::Kind::Out));
+    let err_h = child.stderr.take().map(|r| pump(r, terminal::Kind::Err));
+    let status = child.wait();
+    let stdout = out_h.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stderr = err_h.and_then(|h| h.join().ok()).unwrap_or_default();
+    match status {
+        Ok(st) => {
+            terminal::push(
+                terminal::Kind::Info,
+                &match st.code() {
+                    Some(c) => format!("[exit code {}]", c),
+                    None => "[terminated]".to_owned(),
+                },
+            );
+            CmdResult {
+                ok: st.success(),
+                output: format!("{}{}", stdout, stderr).trim().to_owned(),
+            }
+        }
+        Err(e) => {
+            terminal::push(terminal::Kind::Err, &format!("Error: {}", e));
+            CmdResult {
+                ok: false,
+                output: format!("Error: {}", e),
+            }
+        }
     }
 }
 
@@ -75,7 +131,8 @@ fn run_ps(script: &str) -> CmdResult {
         "$ErrorActionPreference = 'Stop'\ntry {{\n{}\nexit 0\n}} catch {{\n$hr = '0x{{0:X8}}' -f ($_.Exception.HResult -band 0xFFFFFFFF)\nWrite-Output ('ERROR|' + $hr + '|' + $_.Exception.Message)\nexit 1\n}}",
         script
     );
-    run_cmd(
+    let shown = format!("PS> {}", script.trim());
+    run_cmd_shown(
         "powershell",
         &[
             "-NoProfile",
@@ -83,6 +140,7 @@ fn run_ps(script: &str) -> CmdResult {
             "-Command",
             wrapped.as_str(),
         ],
+        &shown,
     )
 }
 
@@ -217,6 +275,8 @@ struct PcRescueApp {
     rescue: rescue::RescueState,
     /// Donation tab state (lazily-built QR textures).
     donate_qr: Option<egui::TextureHandle>,
+    /// Terminal preview side panel.
+    show_terminal: bool,
 }
 
 // --------------------------------------------------------------------------
@@ -860,6 +920,7 @@ impl Default for PcRescueApp {
             extras: extras::ExtrasState::new(),
             rescue: rescue::RescueState::load(),
             donate_qr: None,
+            show_terminal: false,
         }
     }
 }
@@ -999,6 +1060,8 @@ impl PcRescueApp {
             return;
         }
         applog::log(&format!("START: {}", name));
+        self.show_terminal = true;
+        terminal::push(terminal::Kind::Info, &format!("── {} ──", name));
         self.detail_report.clear();
         self.summary.clear();
         let (tx, rx) = mpsc::channel();
@@ -1062,6 +1125,26 @@ impl eframe::App for PcRescueApp {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         self.show_pending(ctx);
+
+        if self.show_terminal {
+            let screen_w = ctx.screen_rect().width();
+            let mut close = false;
+            egui::SidePanel::right("terminal_panel")
+                .resizable(true)
+                .default_width((screen_w * 0.42).clamp(220.0, 420.0))
+                .width_range(160.0..=(screen_w * 0.6).max(200.0))
+                .frame(
+                    egui::Frame::none()
+                        .fill(VOID_PANEL)
+                        .inner_margin(egui::Margin::same(8.0)),
+                )
+                .show(ctx, |ui| {
+                    close = terminal::show(ui, self.is_busy);
+                });
+            if close {
+                self.show_terminal = false;
+            }
+        }
 
         egui::CentralPanel::default().show(ctx, |ui| {
             i18n::colored(ui, "1-Click PC Rescue", i18n::Kind::Heading, NEON_CYAN);
@@ -1129,6 +1212,9 @@ impl eframe::App for PcRescueApp {
                     i18n::small(ui, "(Ctrl + / Ctrl − also work)");
                     if ui.small_button(i18n::show("Open log")).clicked() {
                         open_path(&applog::log_dir());
+                    }
+                    if ui.small_button(i18n::show("Terminal")).clicked() {
+                        self.show_terminal = !self.show_terminal;
                     }
                     let (toggle_label, next) = if i18n::is_rtl() {
                         ("English".to_string(), i18n::Lang::En)
