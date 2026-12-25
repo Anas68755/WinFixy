@@ -128,27 +128,30 @@ pub fn show(ui: &mut egui::Ui, busy: bool) -> bool {
             let font = egui::FontId::monospace(12.0);
             let row_h = ui.fonts(|f| f.row_height(&font));
             let Ok(buf) = BUF.lock() else { return };
-            egui::ScrollArea::both()
-                .auto_shrink([false, false])
-                .stick_to_bottom(true)
-                .show_rows(ui, row_h, buf.len(), |ui, range| {
-                    for l in &buf[range] {
-                        let color = match l.kind {
-                            Kind::Cmd => NEON_CYAN,
-                            Kind::Out => egui::Color32::from_rgb(210, 205, 235),
-                            Kind::Err => NEON_MAGENTA,
-                            Kind::Info => NEON_VIOLET,
-                        };
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(l.text.as_str())
-                                    .font(font.clone())
-                                    .color(color),
-                            )
-                            .extend(),
-                        );
-                    }
-                });
+            // Command output is always left-to-right text, in either UI language.
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                egui::ScrollArea::both()
+                    .auto_shrink([false, false])
+                    .stick_to_bottom(true)
+                    .show_rows(ui, row_h, buf.len(), |ui, range| {
+                        for l in &buf[range] {
+                            let color = match l.kind {
+                                Kind::Cmd => NEON_CYAN,
+                                Kind::Out => egui::Color32::from_rgb(210, 205, 235),
+                                Kind::Err => NEON_MAGENTA,
+                                Kind::Info => NEON_VIOLET,
+                            };
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(l.text.as_str())
+                                        .font(font.clone())
+                                        .color(color),
+                                )
+                                .extend(),
+                            );
+                        }
+                    });
+            });
         });
     close
 }

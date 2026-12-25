@@ -479,12 +479,13 @@ impl PcRescueApp {
                     item.name.clone()
                 };
                 if ui
-                    .add_enabled(!busy, egui::Checkbox::new(&mut enabled, crate::i18n::show(&label)))
+                    .add_enabled_ui(!busy, |ui| crate::i18n::checkbox(ui, &mut enabled, &label))
+                    .inner
                     .changed()
                 {
                     action = Some((item.machine, item.name.clone(), enabled));
                 }
-                ui.small(truncate(&item.command, 120));
+                ui.label(egui::RichText::new(truncate(&item.command, 120)).small());
             });
         }
         if let Some((machine, name, enable)) = action {

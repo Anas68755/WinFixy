@@ -37,7 +37,7 @@ commands, registry tweaks and forum threads. WinFixy puts the proven ones behind
 - **Live terminal panel.** A side panel shows every command WinFixy runs and what it prints, as it happens.
 - **Safe by design.** A **Cancel** button stops long scans right away, and risky fixes can create a System Restore point first.
 - **Scales with your screen.** Responsive layout, Windows display scaling, and built-in UI zoom.
-- **English and Arabic.** Switch the whole app (including right-to-left Arabic text) with the language buttons at the top right. WinFixy follows your Windows language on first run and remembers your choice.
+- **English and Arabic.** Switch the whole app with the language buttons at the top right — in Arabic the entire layout is mirrored right-to-left, not just the text. It starts in English and remembers your choice.
 
 ## 🔧 What it fixes
 

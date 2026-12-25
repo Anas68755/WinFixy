@@ -1255,6 +1255,7 @@ impl PcRescueApp {
         let waiting = ELEVATE_STATE.load(Ordering::SeqCst) == 1;
         let mut close = false;
         let max_w = (ctx.screen_rect().width() - 40.0).clamp(260.0, 460.0);
+        let rtl = i18n::is_rtl();
         egui::Window::new(
             egui::RichText::new(i18n::show("Administrator rights needed"))
                 .strong()
@@ -1263,9 +1264,14 @@ impl PcRescueApp {
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .collapsible(false)
         .resizable(false)
+        .title_bar(!rtl)
         .max_width(max_w)
         .show(ctx, |ui| {
+          ui.with_layout(i18n::main_layout(), |ui| {
             ui.set_max_width(max_w);
+            if rtl {
+                i18n::strong(ui, "Administrator rights needed", NEON_CYAN);
+            }
             i18n::label(
                 ui,
                 "This fix changes system settings, so Windows must give WinFixy permission first. WinFixy will close and reopen with the standard Windows permission (UAC) prompt.",
@@ -1294,6 +1300,7 @@ impl PcRescueApp {
                     close = true;
                 }
             });
+          });
         });
         if close {
             self.elevate_prompt = false;
@@ -1340,6 +1347,19 @@ impl PcRescueApp {
 
 impl eframe::App for PcRescueApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.run_ui(ctx);
+    }
+}
+
+impl PcRescueApp {
+    /// One frame of the whole UI (kept separate from `update` so tests can
+    /// drive it without a window).
+    fn run_ui(&mut self, ctx: &egui::Context) {
+        if i18n::apply_requested() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(i18n::tr(
+                "WinFixy – 1-Click PC Rescue",
+            )));
+        }
         // Drain worker messages; drop the receiver once Done arrives so the
         // 100 ms repaint loop stops when idle.
         let mut finished = false;
@@ -1397,7 +1417,13 @@ impl eframe::App for PcRescueApp {
         if self.show_terminal {
             let screen_w = ctx.screen_rect().width();
             let mut close = false;
-            egui::SidePanel::right("terminal_panel")
+            // The terminal sits at the END side: right in English, left in Arabic.
+            let panel = if i18n::is_rtl() {
+                egui::SidePanel::left("terminal_panel")
+            } else {
+                egui::SidePanel::right("terminal_panel")
+            };
+            panel
                 .resizable(true)
                 .default_width((screen_w * 0.42).clamp(220.0, 420.0))
                 .width_range(160.0..=(screen_w * 0.6).max(200.0))
@@ -1407,7 +1433,9 @@ impl eframe::App for PcRescueApp {
                         .inner_margin(egui::Margin::same(8.0)),
                 )
                 .show(ctx, |ui| {
-                    close = terminal::show(ui, self.is_busy);
+                    ui.with_layout(i18n::main_layout(), |ui| {
+                        close = terminal::show(ui, self.is_busy);
+                    });
                 });
             if close {
                 self.show_terminal = false;
@@ -1415,28 +1443,28 @@ impl eframe::App for PcRescueApp {
         }
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.horizontal(|ui| {
+            // In Arabic the whole page is anchored right and every row mirrors.
+            ui.with_layout(i18n::main_layout(), |ui| {
+            if ui.available_width() < 520.0 {
+                // Narrow window: the title and the language buttons get a row each.
                 i18n::colored(ui, "1-Click PC Rescue", i18n::Kind::Heading, NEON_CYAN);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // Right-to-left layout: the last widget added appears leftmost.
-                    for (lang, label) in [
-                        (i18n::Lang::Ar, i18n::visual("العربية")),
-                        (i18n::Lang::En, "English".to_owned()),
-                    ] {
-                        let selected = i18n::lang() == lang;
-                        let text = egui::RichText::new(label)
-                            .strong()
-                            .color(if selected { NEON_CYAN } else { egui::Color32::GRAY });
-                        if ui.selectable_label(selected, text).clicked() && !selected {
-                            i18n::set_lang(lang);
-                            i18n::save_pref();
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Title(i18n::tr(
-                                "WinFixy – 1-Click PC Rescue",
-                            )));
-                        }
-                    }
+                ui.horizontal(|ui| {
+                    language_switcher(ui, ctx, [i18n::Lang::En, i18n::Lang::Ar]);
                 });
-            });
+            } else {
+                ui.horizontal(|ui| {
+                    i18n::colored(ui, "1-Click PC Rescue", i18n::Kind::Heading, NEON_CYAN);
+                    ui.with_layout(i18n::end_layout(), |ui| {
+                        // The first widget added sits nearest the end of the row.
+                        let order = if i18n::is_rtl() {
+                            [i18n::Lang::En, i18n::Lang::Ar]
+                        } else {
+                            [i18n::Lang::Ar, i18n::Lang::En]
+                        };
+                        language_switcher(ui, ctx, order);
+                    });
+                });
+            }
             if !self.is_admin {
                 egui::Frame::none()
                     .fill(VOID_BTN)
@@ -1516,7 +1544,13 @@ impl eframe::App for PcRescueApp {
                 i18n::label(ui, &self.status_text);
             });
 
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+            ui.with_layout(
+                egui::Layout::bottom_up(if i18n::is_rtl() {
+                    egui::Align::RIGHT
+                } else {
+                    egui::Align::LEFT
+                }),
+                |ui| {
                 ui.horizontal(|ui| {
                     let z = ctx.zoom_factor();
                     if ui.small_button("A−").clicked() {
@@ -1542,8 +1576,44 @@ impl eframe::App for PcRescueApp {
                     "Free & open source (MIT) • If WinFixy helped you, consider a donation — see the Donate tab",
                 );
             });
+            });
         });
     }
+}
+
+#[cfg(test)]
+static FLIP_MID_FRAME: AtomicBool = AtomicBool::new(false);
+
+/// The English / العربية buttons. Fixed single-line buttons: they must never
+/// wrap, however narrow the window gets.
+fn language_switcher(ui: &mut egui::Ui, ctx: &egui::Context, order: [i18n::Lang; 2]) -> egui::Rect {
+    let mut used = egui::Rect::NOTHING;
+    for lang in order {
+        let label = match lang {
+            i18n::Lang::Ar => i18n::visual("العربية"),
+            i18n::Lang::En => "English".to_owned(),
+        };
+        let selected = i18n::lang() == lang;
+        let text = egui::RichText::new(label)
+            .strong()
+            .color(if selected { NEON_CYAN } else { egui::Color32::GRAY });
+        let button = egui::Button::new(text)
+            .selected(selected)
+            .wrap_mode(egui::TextWrapMode::Extend);
+        let response = ui.add(button);
+        used = used.union(response.rect);
+        #[cfg(test)]
+        if FLIP_MID_FRAME.swap(false, Ordering::SeqCst) {
+            // Test hook: behave as if the other language button was clicked.
+            i18n::request_lang(if i18n::is_rtl() { i18n::Lang::En } else { i18n::Lang::Ar });
+        }
+        if response.clicked() && !selected {
+            // Takes effect at the start of the next frame (see i18n::request_lang).
+            i18n::request_lang(lang);
+            ctx.request_repaint();
+        }
+    }
+    used
 }
 
 // --------------------------------------------------------------------------
@@ -1575,7 +1645,7 @@ fn neon_bar(ui: &mut egui::Ui) {
                 egui::pos2(x1, rect.bottom()),
             ),
             0.0,
-            NEON_CYAN.lerp_to_gamma(NEON_MAGENTA, t0),
+            NEON_CYAN.lerp_to_gamma(NEON_MAGENTA, if i18n::is_rtl() { 1.0 - t0 } else { t0 }),
         );
     }
 }
@@ -1684,6 +1754,143 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_language_in_the_middle_of_a_frame_never_panics() {
+        let _g = i18n::test_lock();
+        let ctx = egui::Context::default();
+        let mut app = PcRescueApp::default();
+        app.show_terminal = true;
+        app.elevate_prompt = true;
+        for width in [360.0, 900.0] {
+            for tab in [Tab::Fixes, Tab::Startup, Tab::Disk, Tab::RescueTools, Tab::Donate] {
+                app.active_tab = tab;
+                for start in [i18n::Lang::Ar, i18n::Lang::En] {
+                    i18n::set_lang(start);
+                    run_frames(&mut app, &ctx, width, 2);
+                    FLIP_MID_FRAME.store(true, Ordering::SeqCst);
+                    run_frames(&mut app, &ctx, width, 3);
+                }
+            }
+        }
+        i18n::set_lang(i18n::Lang::En);
+    }
+
+    fn run_frames(app: &mut PcRescueApp, ctx: &egui::Context, width: f32, n: usize) {
+        for _ in 0..n {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 700.0),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| app.run_ui(ctx));
+        }
+    }
+
+    #[test]
+    fn switching_language_back_and_forth_never_panics() {
+        let _g = i18n::test_lock();
+        let ctx = egui::Context::default();
+        let mut app = PcRescueApp::default();
+        app.show_terminal = true;
+        terminal::push(terminal::Kind::Out, "hello");
+        for width in [360.0, 700.0, 1200.0] {
+            for tab in [Tab::Fixes, Tab::Startup, Tab::Disk, Tab::RescueTools, Tab::Donate] {
+                app.active_tab = tab;
+                for lang in [i18n::Lang::Ar, i18n::Lang::En, i18n::Lang::Ar, i18n::Lang::En] {
+                    i18n::set_lang(lang);
+                    run_frames(&mut app, &ctx, width, 3);
+                }
+            }
+        }
+        i18n::set_lang(i18n::Lang::En);
+    }
+
+    /// Runs one egui frame at the given window width and returns whatever
+    /// `build` collected, so layout can be checked without a real window.
+    fn layout_frame<R: Default>(width: f32, build: impl FnOnce(&egui::Context, &mut egui::Ui) -> R) -> R {
+        let ctx = egui::Context::default();
+        let mut out = R::default();
+        let mut build = Some(build);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.0))),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                if let Some(b) = build.take() {
+                    out = b(ctx, ui);
+                }
+            });
+        });
+        out
+    }
+
+    #[test]
+    fn language_buttons_stay_on_one_line_in_a_narrow_window() {
+        let _g = i18n::test_lock();
+        for lang in [i18n::Lang::En, i18n::Lang::Ar] {
+            i18n::set_lang(lang);
+            let (w, h) = layout_frame(300.0, |ctx, ui| {
+                ui.with_layout(i18n::main_layout(), |ui| {
+                    let r = ui
+                        .horizontal(|ui| language_switcher(ui, ctx, [i18n::Lang::En, i18n::Lang::Ar]))
+                        .inner;
+                    (r.width(), r.height())
+                })
+                .inner
+            });
+            assert!(h < 60.0, "{lang:?}: buttons wrapped, height {h}");
+            assert!(w < 290.0, "{lang:?}: width {w}");
+        }
+        i18n::set_lang(i18n::Lang::En);
+    }
+
+    #[test]
+    fn rows_mirror_in_arabic_and_not_in_english() {
+        let _g = i18n::test_lock();
+        let first_is_right = |lang| {
+            i18n::set_lang(lang);
+            layout_frame(600.0, |_, ui| {
+                ui.with_layout(i18n::main_layout(), |ui| {
+                    ui.horizontal(|ui| {
+                        let a = ui.button("one").rect;
+                        let b = ui.button("two").rect;
+                        a.center().x > b.center().x
+                    })
+                    .inner
+                })
+                .inner
+            })
+        };
+        assert!(first_is_right(i18n::Lang::Ar), "Arabic rows must put the first item rightmost");
+        assert!(!first_is_right(i18n::Lang::En), "English rows keep the first item leftmost");
+        i18n::set_lang(i18n::Lang::En);
+    }
+
+    #[test]
+    fn inline_arabic_text_does_not_swallow_the_row() {
+        let _g = i18n::test_lock();
+        i18n::set_lang(i18n::Lang::Ar);
+        let (text_w, button_x) = layout_frame(700.0, |_, ui| {
+            ui.with_layout(i18n::main_layout(), |ui| {
+                ui.horizontal(|ui| {
+                    let before = ui.available_width();
+                    i18n::small(ui, "UI {1}%");
+                    let after = ui.available_width();
+                    let b = ui.button("x").rect;
+                    (before - after, b.center().x)
+                })
+                .inner
+            })
+            .inner
+        });
+        i18n::set_lang(i18n::Lang::En);
+        assert!(text_w < 300.0, "short label took {text_w}px");
+        assert!(button_x > 0.0 && button_x < 700.0);
+    }
 
     #[cfg(unix)]
     #[test]

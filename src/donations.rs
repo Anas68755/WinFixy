@@ -141,12 +141,14 @@ impl PcRescueApp {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        self.donate_button(ui, d);
-                        ui.add_space(4.0);
-                        crate::i18n::small(ui, d.note);
+                        ui.with_layout(crate::i18n::main_layout(), |ui| {
+                            self.donate_button(ui, d);
+                            ui.add_space(4.0);
+                            crate::i18n::small(ui, d.note);
+                        });
                     });
                     if let Some(tex) = &self.donate_qr {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.with_layout(crate::i18n::end_layout(), |ui| {
                             ui.add(egui::Image::new((tex.id(), egui::vec2(190.0, 190.0))));
                         });
                     }
@@ -174,9 +176,11 @@ impl PcRescueApp {
                     Kind::Address => {
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
-                                self.donate_button(ui, d);
-                                ui.monospace(d.value);
-                                crate::i18n::small(ui, d.note);
+                                ui.with_layout(crate::i18n::main_layout(), |ui| {
+                                    self.donate_button(ui, d);
+                                    ui.monospace(d.value);
+                                    crate::i18n::small(ui, d.note);
+                                });
                             });
                         });
                     }

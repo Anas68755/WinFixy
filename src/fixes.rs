@@ -948,6 +948,21 @@ fn fix_grid(
     let w = (avail - gap * (cols as f32 - 1.0)) / cols as f32;
     let h = line * if tall { 5.6 } else { 4.6 };
     let mut picked = None;
+    // Decide by the layout actually in use (egui's Grid cannot be right-to-left).
+    if ui.layout().prefer_right_to_left() {
+        // Mirrored: the first fix of every row sits at the right edge.
+        for row in fixes.chunks(cols) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for f in row {
+                    if crate::i18n::tile(ui, egui::vec2(w, h), f.title, f.desc).clicked() {
+                        picked = Some(*f);
+                    }
+                }
+            });
+        }
+        return picked;
+    }
     egui::Grid::new(id)
         .num_columns(cols)
         .spacing([gap, gap])
@@ -971,10 +986,15 @@ impl PcRescueApp {
                 .hint_text(crate::i18n::show(
                     "Search fixes — try: wifi, sound, slow, printer, black screen",
                 ))
+                .horizontal_align(if crate::i18n::is_rtl() {
+                    egui::Align::Max
+                } else {
+                    egui::Align::Min
+                })
                 .desired_width(ui.available_width()),
         );
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut self.preview_mode, crate::i18n::show("Preview before running"));
+            crate::i18n::checkbox(ui, &mut self.preview_mode, "Preview before running");
             let run_all_btn = egui::Button::new(
                 egui::RichText::new(crate::i18n::show("Run All Fixes"))
                     .strong()
@@ -1026,13 +1046,13 @@ impl PcRescueApp {
                 .contains(query.as_str());
         if show_keys {
             ui.add_space(12.0);
-            egui::CollapsingHeader::new(
-                egui::RichText::new(crate::i18n::show("Black screen or flickering? Try these keys first"))
-                    .strong()
-                    .color(NEON_CYAN),
-            )
-            .default_open(false)
-            .show(ui, |ui| {
+            crate::i18n::collapsing(
+                ui,
+                "keys_card",
+                "Black screen or flickering? Try these keys first",
+                NEON_CYAN,
+                false,
+                |ui| {
                 keycaps(ui, &["Win", "Ctrl", "Shift", "B"]);
                 crate::i18n::small(ui, "Restarts the graphics driver. The screen blinks and you may hear a beep. Fixes most black or frozen screens without losing your work.");
                 ui.add_space(6.0);
@@ -1044,7 +1064,8 @@ impl PcRescueApp {
                 ui.add_space(6.0);
                 keycaps(ui, &["Ctrl", "Alt", "Del"]);
                 crate::i18n::small(ui, "Opens the security screen even when the desktop is frozen. Use the power button at the bottom right to restart.");
-            });
+                },
+            );
         }
 
         // Results: the report, then the before/after comparison.
@@ -1104,13 +1125,19 @@ impl PcRescueApp {
         let (mut run, mut cancel) = (false, false);
         let max_w = (ctx.screen_rect().width() - 40.0).clamp(260.0, 640.0);
         let max_h = (ctx.screen_rect().height() * 0.45).max(120.0);
+        let rtl = crate::i18n::is_rtl();
         egui::Window::new(egui::RichText::new(crate::i18n::show(&p.title)).strong().color(NEON_CYAN))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .collapsible(false)
             .resizable(false)
+            .title_bar(!rtl)
             .max_width(max_w)
             .show(ctx, |ui| {
+              ui.with_layout(crate::i18n::main_layout(), |ui| {
                 ui.set_max_width(max_w);
+                if rtl {
+                    crate::i18n::strong(ui, &p.title, NEON_CYAN);
+                }
                 if p.needs_ack {
                     crate::i18n::strong(ui, "Please read before continuing", NEON_MAGENTA);
                 } else {
@@ -1128,13 +1155,14 @@ impl PcRescueApp {
                     });
                 ui.add_space(8.0);
                 if p.offer_restore {
-                    ui.checkbox(
+                    crate::i18n::checkbox(
+                        ui,
                         &mut p.restore,
-                        crate::i18n::show("Create a System Restore point first (recommended)"),
+                        "Create a System Restore point first (recommended)",
                     );
                 }
                 if p.needs_ack {
-                    ui.checkbox(&mut p.ack, crate::i18n::show("I understand and have saved my work"));
+                    crate::i18n::checkbox(ui, &mut p.ack, "I understand and have saved my work");
                 }
                 ui.horizontal_wrapped(|ui| {
                     let can_run = !p.needs_ack || p.ack;
@@ -1145,6 +1173,7 @@ impl PcRescueApp {
                         cancel = true;
                     }
                 });
+              });
             });
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             cancel = true;

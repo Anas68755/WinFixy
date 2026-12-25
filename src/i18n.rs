@@ -60,38 +60,44 @@ fn pref_file() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("language.txt"))
 }
 
-/// Restores the language chosen last time (English if none was saved).
+/// Loads the saved choice. English is always the default: without a saved
+/// preference (first run) the app starts in English.
 pub fn load_saved() {
-    match std::fs::read_to_string(pref_file()) {
-        Ok(s) => set_lang(if s.trim() == "ar" { Lang::Ar } else { Lang::En }),
-        // First run: follow the Windows display language.
-        Err(_) => {
-            if system_ui_is_arabic() {
-                set_lang(Lang::Ar);
-            }
+    if let Ok(s) = std::fs::read_to_string(pref_file()) {
+        set_lang(if s.trim() == "ar" { Lang::Ar } else { Lang::En });
+    }
+}
+
+/// A language change asked for in the middle of a frame (0 = none, 1 = English,
+/// 2 = Arabic). The layout of a frame is built for ONE language; switching half
+/// way through made some widgets pick the wrong layout (egui's Grid even
+/// panics in a right-to-left layout), so the change waits for the next frame.
+static REQUESTED: AtomicU8 = AtomicU8::new(0);
+
+/// Asks for a language switch and remembers it as the saved preference.
+pub fn request_lang(l: Lang) {
+    REQUESTED.store(if l == Lang::Ar { 2 } else { 1 }, Ordering::SeqCst);
+    // Tests must not overwrite a developer's real saved preference.
+    #[cfg(not(test))]
+    {
+        let _ = std::fs::create_dir_all(crate::applog::log_dir());
+        let _ = std::fs::write(pref_file(), if l == Lang::Ar { "ar" } else { "en" });
+    }
+}
+
+/// Call once at the start of every frame. Returns true if the language changed.
+pub fn apply_requested() -> bool {
+    match REQUESTED.swap(0, Ordering::SeqCst) {
+        1 => {
+            set_lang(Lang::En);
+            true
         }
+        2 => {
+            set_lang(Lang::Ar);
+            true
+        }
+        _ => false,
     }
-}
-
-/// True when the Windows display language is Arabic (primary language id 0x01).
-#[cfg(windows)]
-fn system_ui_is_arabic() -> bool {
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetUserDefaultUILanguage() -> u16;
-    }
-    // SAFETY: takes no arguments and touches no memory; a plain Win32 query.
-    (unsafe { GetUserDefaultUILanguage() } & 0x3FF) == 0x01
-}
-
-#[cfg(not(windows))]
-fn system_ui_is_arabic() -> bool {
-    false
-}
-
-pub fn save_pref() {
-    let _ = std::fs::create_dir_all(crate::applog::log_dir());
-    let _ = std::fs::write(pref_file(), if is_rtl() { "ar" } else { "en" });
 }
 
 // --------------------------------------------------------------------------
@@ -442,19 +448,98 @@ pub fn text(ui: &mut egui::Ui, s: &str, kind: Kind, tone: Tone) {
     let font = kind.style().resolve(ui.style());
     let color = tone_color(ui, tone);
     let width = ui.available_width().clamp(40.0, 4000.0);
+    let inline = ui.layout().is_horizontal();
     let lines = wrap_logical(&measure_fn(ui, &font), &logical, width);
     let galleys: Vec<_> = lines
         .iter()
         .map(|l| ui.painter().layout_no_wrap(visual_line(l), font.clone(), color))
         .collect();
     let height: f32 = galleys.iter().map(|g| g.size().y).sum::<f32>().max(1.0);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    // Inside a row the text only takes the room it needs, so the widgets after
+    // it stay on screen; in a column it spans the width and is right-aligned.
+    let block_w = if inline {
+        galleys.iter().map(|g| g.size().x).fold(1.0_f32, f32::max)
+    } else {
+        width
+    };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(block_w, height), egui::Sense::hover());
     let mut y = rect.top();
     for g in galleys {
         let x = rect.right() - g.size().x;
         let h = g.size().y;
         ui.painter().galley(egui::pos2(x, y), g, color);
         y += h;
+    }
+}
+
+/// Layout for a whole page: in Arabic everything is anchored to the right
+/// edge. egui then also builds every `horizontal` row right-to-left, so the
+/// layout mirrors (first item rightmost) instead of only the text.
+pub fn main_layout() -> egui::Layout {
+    egui::Layout::top_down(if is_rtl() { egui::Align::Max } else { egui::Align::Min })
+}
+
+/// Layout that pushes its items to the far END of a row (right in English,
+/// left in Arabic) — for things like the language switcher.
+pub fn end_layout() -> egui::Layout {
+    if is_rtl() {
+        egui::Layout::left_to_right(egui::Align::Center)
+    } else {
+        egui::Layout::right_to_left(egui::Align::Center)
+    }
+}
+
+/// Checkbox whose box sits on the right in Arabic (text on its left).
+pub fn checkbox(ui: &mut egui::Ui, value: &mut bool, text: &str) -> egui::Response {
+    if !is_rtl() {
+        return ui.checkbox(value, text);
+    }
+    ui.horizontal(|ui| {
+        let boxed = ui.add(egui::Checkbox::new(value, ""));
+        let label = ui.add(
+            egui::Label::new(show(text))
+                .wrap_mode(egui::TextWrapMode::Extend)
+                .sense(egui::Sense::click()),
+        );
+        let mut label = label;
+        if label.clicked() {
+            *value = !*value;
+            label.mark_changed();
+        }
+        boxed | label
+    })
+    .inner
+}
+
+/// Collapsing section. egui's own header cannot be mirrored, so in Arabic a
+/// plain button with the arrow on the right is used.
+pub fn collapsing(
+    ui: &mut egui::Ui,
+    salt: &str,
+    title: &str,
+    color: Color32,
+    default_open: bool,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    if !is_rtl() {
+        egui::CollapsingHeader::new(egui::RichText::new(title).strong().color(color))
+            .default_open(default_open)
+            .show(ui, body);
+        return;
+    }
+    let id = ui.make_persistent_id(salt);
+    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(default_open);
+    let arrow = if open { "▾" } else { "◂" };
+    let text = egui::RichText::new(format!("{} {}", show(title), arrow)).strong().color(color);
+    let header = egui::Button::new(text)
+        .frame(false)
+        .wrap_mode(egui::TextWrapMode::Extend);
+    if ui.add(header).clicked() {
+        open = !open;
+    }
+    ui.data_mut(|d| d.insert_temp(id, open));
+    if open {
+        body(ui);
     }
 }
 
