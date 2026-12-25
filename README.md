@@ -105,8 +105,8 @@ gh attestation verify winfixy.exe --repo Anas68755/WinFixy
 ```
 
 🔍 **VirusTotal report for a compiled build:**
-[view the scan](https://www.virustotal.com/gui/file/73758bc090740cda36985fbf45f9747c797db70785fe1e4297bc9d135f2820b8/detection)
-(SHA-256 `73758bc090740cda36985fbf45f9747c797db70785fe1e4297bc9d135f2820b8`).
+[view the scan](https://www.virustotal.com/gui/file/2f90ae9b02bef757474e40e976942ca0c54ec8ecaa3ce5fada6e20b83cb539c7/detection)
+(SHA-256 `2f90ae9b02bef757474e40e976942ca0c54ec8ecaa3ce5fada6e20b83cb539c7`).
 Each release links its own report in the release notes.
 
 ## 🚀 Quick start
